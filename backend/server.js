@@ -1,0 +1,217 @@
+import 'dotenv/config';
+import express from 'express';
+import cors from 'cors';
+import mongoose from 'mongoose';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import Stripe from 'stripe';
+import nodemailer from 'nodemailer';
+import multer from 'multer';
+import { randomUUID } from 'node:crypto';
+import { unlink } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { User, Product, Order, Inquiry } from './models.js';
+
+const { DATABASE, JWT_SECRET, STRIPE_API_KEY, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS } = process.env;
+const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
+if (!DATABASE || !JWT_SECRET) throw new Error('Set DATABASE and JWT_SECRET in backend/.env');
+
+const app = express();
+app.use(cors({ origin: FRONTEND_URL }), express.json());
+
+// Image uploads
+const uploadDir = fileURLToPath(new URL('./uploads/', import.meta.url));
+const types = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' };
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: uploadDir,
+    filename: (req, file, cb) => cb(null, randomUUID() + types[file.mimetype]),
+  }),
+  limits: { fileSize: 2 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => types[file.mimetype]
+    ? cb(null, true)
+    : cb(Object.assign(new Error('Use a JPG, PNG or WEBP image'), { status: 400 })),
+});
+app.use('/uploads', express.static(uploadDir, { setHeaders: (res) => res.set('X-Content-Type-Options', 'nosniff') }));
+const removeImage = (url) => url?.startsWith('/uploads/') && unlink(uploadDir + url.slice(9)).catch(() => {});
+
+const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
+const auth = (role) => (req, res, next) => {
+  try {
+    req.user = jwt.verify(req.headers.authorization?.split(' ')[1], JWT_SECRET);
+  } catch { return res.status(401).json({ message: 'Please log in again' }); }
+  const group = req.user.role === 'customer' ? 'customer' : 'retailer'; // 'retailer' means any seller
+  if (role && group !== role) return res.status(403).json({ message: 'Your account type cannot do this' });
+  next();
+};
+const session = (u) => ({
+  token: jwt.sign({ id: u.id, role: u.role }, JWT_SECRET, { expiresIn: '7d' }),
+  user: { id: u.id, name: u.name, email: u.email, role: u.role },
+});
+const mail = async (to, subject, text) => {
+  if (!SMTP_HOST) return;
+  try {
+    const port = Number(SMTP_PORT) || 587;
+    const transport = nodemailer.createTransport({ host: SMTP_HOST, port, secure: port === 465, auth: { user: SMTP_USER, pass: SMTP_PASS } });
+    await transport.sendMail({ from: SMTP_USER, to, subject, text });
+  } catch (e) { console.error('Email failed:', e.message); }
+};
+
+// Accounts
+app.post('/api/register', async (req, res) => {
+  const { name, email, password, role } = req.body;
+  if (!password || password.length < 8) fail(400, 'Password needs at least 8 characters');
+  const user = await User.create({ name, email, role, password: await bcrypt.hash(String(password), 10) });
+  mail(user.email, 'Welcome to TradeDock', `Hi ${user.name}, your ${user.role} account is ready.`);
+  res.status(201).json(session(user));
+});
+app.post('/api/login', async (req, res) => {
+  const user = await User.findOne({ email: String(req.body.email).toLowerCase() });
+  if (!user || !(await bcrypt.compare(String(req.body.password), user.password))) fail(401, 'Wrong email or password');
+  res.json(session(user));
+});
+
+// Products
+const fields = (req) => ({
+  ...Object.fromEntries(['title', 'category', 'description', 'price', 'moq', 'bulkQty', 'bulkPrice', 'stock']
+    .filter((k) => req.body[k] !== undefined).map((k) => [k, req.body[k]])),
+  ...(req.file && { image: `/uploads/${req.file.filename}` }),
+});
+app.get('/api/products', async (req, res) => {
+  const q = String(req.query.q || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const filter = { title: new RegExp(q, 'i') };
+  if (req.query.category) filter.category = String(req.query.category);
+  res.json(await Product.find(filter).populate('retailer', 'name role').sort('-createdAt').limit(60));
+});
+app.get('/api/my-products', auth('retailer'), async (req, res) => res.json(await Product.find({ retailer: req.user.id })));
+app.post('/api/products', auth('retailer'), upload.single('image'), async (req, res) =>
+  res.status(201).json(await Product.create({ ...fields(req), retailer: req.user.id })));
+app.put('/api/products/:id', auth('retailer'), upload.single('image'), async (req, res) => {
+  const mine = { _id: req.params.id, retailer: req.user.id };
+  const old = await Product.findOne(mine);
+  if (!old) fail(404, 'Product not found');
+  const updated = await Product.findOneAndUpdate(mine, fields(req), { new: true, runValidators: true });
+  if (req.file) removeImage(old.image);
+  res.json(updated);
+});
+app.delete('/api/products/:id', auth('retailer'), async (req, res) => {
+  const p = await Product.findOneAndDelete({ _id: req.params.id, retailer: req.user.id });
+  removeImage(p?.image);
+  res.json({ ok: true });
+});
+
+// Checkout and orders
+app.post('/api/checkout', auth('customer'), async (req, res) => {
+  if (!STRIPE_API_KEY) fail(500, 'Payments are not set up yet');
+  const items = [];
+  for (const { id, qty } of req.body.items || []) {
+    const p = await Product.findById(String(id));
+    if (!p) fail(400, 'A product in your cart no longer exists');
+    if (!Number.isInteger(qty) || qty < p.moq || qty > p.stock) fail(400, `${p.title}: order between ${p.moq} and ${p.stock}`);
+    items.push({ product: p._id, retailer: p.retailer, title: p.title, qty, price: qty >= p.bulkQty ? p.bulkPrice : p.price });
+  }
+  if (!items.length) fail(400, 'Your cart is empty');
+  const total = items.reduce((s, i) => s + i.qty * i.price, 0);
+  const order = await Order.create({ customer: req.user.id, items, total, address: req.body.address });
+  const checkout = await new Stripe(STRIPE_API_KEY).checkout.sessions.create({
+    mode: 'payment',
+    line_items: items.map((i) => ({ quantity: i.qty, price_data: { currency: 'usd', unit_amount: Math.round(i.price * 100), product_data: { name: i.title } } })),
+    success_url: `${FRONTEND_URL}/success?order=${order.id}&session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${FRONTEND_URL}/cart`,
+  });
+  order.stripeSession = checkout.id;
+  await order.save();
+  res.json({ url: checkout.url });
+});
+app.post('/api/orders/confirm', auth('customer'), async (req, res) => {
+  const order = await Order.findOne({ _id: String(req.body.order), customer: req.user.id, stripeSession: String(req.body.sessionId) });
+  if (!order) fail(404, 'Order not found');
+  const s = await new Stripe(STRIPE_API_KEY).checkout.sessions.retrieve(order.stripeSession);
+  if (s.payment_status !== 'paid') fail(400, 'Payment not completed');
+  const first = await Order.findOneAndUpdate({ _id: order._id, status: 'pending' }, { status: 'paid' });
+  if (first) {
+    for (const i of order.items) await Product.updateOne({ _id: i.product }, { $inc: { stock: -i.qty } });
+    const people = await User.find({ _id: [req.user.id, ...order.items.map((i) => i.retailer)] });
+    people.forEach((u) => mail(u.email, `Order ${order.id} paid`, `Order ${order.id} is paid. See: ${FRONTEND_URL}/orders`));
+  }
+  res.json({ ok: true });
+});
+app.get('/api/orders', auth(), async (req, res) => {
+  const mine = req.user.role === 'customer';
+  const orders = await Order.find(mine ? { customer: req.user.id } : { 'items.retailer': req.user.id, status: 'paid' })
+    .populate('customer', 'name email').sort('-createdAt').lean();
+  if (!mine) orders.forEach((o) => {
+    o.items = o.items.filter((i) => String(i.retailer) === req.user.id);
+    o.total = o.items.reduce((s, i) => s + i.qty * i.price, 0);
+  });
+  res.json(orders);
+});
+app.patch('/api/orders/:id/ship', auth('retailer'), async (req, res) => {
+  await Order.updateOne({ _id: req.params.id, status: 'paid' }, { $set: { 'items.$[i].shipped': true } },
+    { arrayFilters: [{ 'i.retailer': new mongoose.Types.ObjectId(req.user.id) }] });
+  res.json({ ok: true });
+});
+
+// Messages, RFQs and notifications
+const visible = (user, type) => {
+  if (type === 'message') return { type, $or: [{ buyer: user.id }, { seller: user.id }] };
+  return user.role === 'customer' ? { type, buyer: user.id } : { type };
+};
+app.get('/api/notifications', auth(), async (req, res) => {
+  const me = new mongoose.Types.ObjectId(req.user.id);
+  const rows = await Inquiry.aggregate([{ $unwind: '$unread' }, { $match: { unread: me } }, { $group: { _id: '$type', n: { $sum: 1 } } }]);
+  res.json({ message: 0, rfq: 0, ...Object.fromEntries(rows.map((r) => [r._id, r.n])) });
+});
+app.get('/api/inquiries', auth(), async (req, res) => {
+  const type = req.query.type === 'rfq' ? 'rfq' : 'message';
+  const list = await Inquiry.find(visible(req.user, type)).populate('buyer seller', 'name role').sort('-updatedAt').lean();
+  if (type === 'rfq' && req.user.role !== 'customer') {
+    list.forEach((i) => { i.replies = i.replies.filter((r) => String(r.from) === req.user.id); });
+  }
+  res.json(list);
+});
+app.post('/api/inquiries/read', auth(), async (req, res) => {
+  const type = req.body.type === 'rfq' ? 'rfq' : 'message';
+  await Inquiry.updateMany({ type }, { $pull: { unread: req.user.id } }, { timestamps: false });
+  res.json({ ok: true });
+});
+app.post('/api/inquiries', auth(), async (req, res) => {
+  const type = req.body.type === 'rfq' ? 'rfq' : 'message';
+  let { subject, text, productId } = req.body;
+  let seller, unread;
+  if (type === 'message') {
+    const p = await Product.findById(String(productId));
+    if (!p) fail(404, 'Product not found');
+    if (String(p.retailer) === req.user.id) fail(400, 'This is your own product');
+    seller = p.retailer;
+    subject = p.title;
+    unread = [seller];
+  } else {
+    if (req.user.role !== 'customer') fail(403, 'Only customers post requests');
+    unread = await User.find({ role: { $ne: 'customer' } }).distinct('_id');
+  }
+  res.status(201).json(await Inquiry.create({ type, subject, text, seller, unread, buyer: req.user.id }));
+});
+app.post('/api/inquiries/:id/reply', auth(), async (req, res) => {
+  const i = await Inquiry.findById(req.params.id);
+  const me = req.user.id;
+  const people = i ? [i.buyer, i.seller].filter(Boolean).map(String) : [];
+  const allowed = i && (i.type === 'message' ? people.includes(me) : req.user.role !== 'customer');
+  if (!allowed) fail(403, 'You cannot reply to this');
+  const user = await User.findById(me);
+  await Inquiry.updateOne({ _id: i._id }, { $push: {
+    replies: { from: me, name: user.name, text: String(req.body.text) },
+    unread: { $each: people.filter((id) => id !== me) },
+  } });
+  res.json({ ok: true });
+});
+
+app.use((err, req, res, next) => {
+  if (req.file) removeImage(`/uploads/${req.file.filename}`);
+  const status = err.status || (err.code === 11000 || ['ValidationError', 'CastError', 'MulterError'].includes(err.name) ? 400 : 500);
+  if (status === 500) console.error(err);
+  res.status(status).json({ message: err.code === 11000 ? 'That email is already registered' : status === 500 && !err.status ? 'Something went wrong' : err.message });
+});
+
+await mongoose.connect(DATABASE);
+app.listen(5000, () => console.log('API running on http://localhost:5000'));
