@@ -1,3 +1,4 @@
+import Description from '../shared/Description';
 import { api, money } from '../shared/api';
 
 export default function ProductCard({ p, user, cart, add, favorites, toggle }) {
@@ -19,7 +20,7 @@ export default function ProductCard({ p, user, cart, add, favorites, toggle }) {
       {p.image && <img src={p.image} alt={p.title} />}
       <h3>{p.title}</h3>
       <p className="muted">Sold by {p.retailer?.name}</p>
-      <p>{p.description}</p>
+      <Description text={p.description} />
       <dl className="ladder">
         <div><dt>{p.moq}+ pieces</dt><dd>{money(p.price)}</dd></div>
         <div><dt>{p.bulkQty}+ pieces</dt><dd>{money(p.bulkPrice)}</dd></div>

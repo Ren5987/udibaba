@@ -77,12 +77,22 @@ const fields = (req) => ({
     .filter((k) => req.body[k] !== undefined).map((k) => [k, req.body[k]])),
   ...(req.file && { image: `/uploads/${req.file.filename}` }),
 });
+
+
+const supplierOf = { customer: 'retailer', retailer: 'wholesaler', wholesaler: 'manufacturer' };
+
 app.get('/api/products', async (req, res) => {
+  let role = 'customer'; // visitors see what customers see
+  try { role = jwt.verify(req.headers.authorization.split(' ')[1], JWT_SECRET).role; } catch {}
   const q = String(req.query.q || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const filter = { title: new RegExp(q, 'i') };
+  const sellers = await User.find({ role: supplierOf[role] || 'manufacturer' }).distinct('_id');
+  const filter = { title: new RegExp(q, 'i'), retailer: { $in: sellers } };
   if (req.query.category) filter.category = String(req.query.category);
   res.json(await Product.find(filter).populate('retailer', 'name role').sort('-createdAt').limit(60));
 });
+
+
+
 app.get('/api/my-products', auth('retailer'), async (req, res) => res.json(await Product.find({ retailer: req.user.id })));
 app.post('/api/products', auth('retailer'), upload.single('image'), async (req, res) =>
   res.status(201).json(await Product.create({ ...fields(req), retailer: req.user.id })));
@@ -100,13 +110,20 @@ app.delete('/api/products/:id', auth('retailer'), async (req, res) => {
   res.json({ ok: true });
 });
 
+
+
+
 // Checkout and orders
-app.post('/api/checkout', auth('customer'), async (req, res) => {
+const canBuyFrom = async (buyerRole, sellerId) =>
+  Boolean(await User.exists({ _id: sellerId, role: supplierOf[buyerRole] || 'none' }));
+
+app.post('/api/checkout', auth(), async (req, res) => {
   if (!STRIPE_API_KEY) fail(500, 'Payments are not set up yet');
   const items = [];
   for (const { id, qty } of req.body.items || []) {
     const p = await Product.findById(String(id));
     if (!p) fail(400, 'A product in your cart no longer exists');
+    if (!(await canBuyFrom(req.user.role, p.retailer))) fail(403, `You cannot buy ${p.title}. Remove it from your cart.`);
     if (!Number.isInteger(qty) || qty < p.moq || qty > p.stock) fail(400, `${p.title}: order between ${p.moq} and ${p.stock}`);
     items.push({ product: p._id, retailer: p.retailer, title: p.title, qty, price: qty >= p.bulkQty ? p.bulkPrice : p.price });
   }
@@ -123,7 +140,7 @@ app.post('/api/checkout', auth('customer'), async (req, res) => {
   await order.save();
   res.json({ url: checkout.url });
 });
-app.post('/api/orders/confirm', auth('customer'), async (req, res) => {
+app.post('/api/orders/confirm', auth(), async (req, res) => {
   const order = await Order.findOne({ _id: String(req.body.order), customer: req.user.id, stripeSession: String(req.body.sessionId) });
   if (!order) fail(404, 'Order not found');
   const s = await new Stripe(STRIPE_API_KEY).checkout.sessions.retrieve(order.stripeSession);
@@ -137,10 +154,10 @@ app.post('/api/orders/confirm', auth('customer'), async (req, res) => {
   res.json({ ok: true });
 });
 app.get('/api/orders', auth(), async (req, res) => {
-  const mine = req.user.role === 'customer';
-  const orders = await Order.find(mine ? { customer: req.user.id } : { 'items.retailer': req.user.id, status: 'paid' })
+  const sold = req.user.role !== 'customer' && req.query.view !== 'bought';
+  const orders = await Order.find(sold ? { 'items.retailer': req.user.id, status: 'paid' } : { customer: req.user.id })
     .populate('customer', 'name email').sort('-createdAt').lean();
-  if (!mine) orders.forEach((o) => {
+  if (sold) orders.forEach((o) => {
     o.items = o.items.filter((i) => String(i.retailer) === req.user.id);
     o.total = o.items.reduce((s, i) => s + i.qty * i.price, 0);
   });
@@ -155,7 +172,8 @@ app.patch('/api/orders/:id/ship', auth('retailer'), async (req, res) => {
 // Messages, RFQs and notifications
 const visible = (user, type) => {
   if (type === 'message') return { type, $or: [{ buyer: user.id }, { seller: user.id }] };
-  return user.role === 'customer' ? { type, buyer: user.id } : { type };
+  if (user.role === 'customer') return { type, buyer: user.id };
+  return user.role === 'retailer' ? { type } : { type, _id: null }; // customer requests go to retailers
 };
 app.get('/api/notifications', auth(), async (req, res) => {
   const me = new mongoose.Types.ObjectId(req.user.id);
@@ -182,13 +200,13 @@ app.post('/api/inquiries', auth(), async (req, res) => {
   if (type === 'message') {
     const p = await Product.findById(String(productId));
     if (!p) fail(404, 'Product not found');
-    if (String(p.retailer) === req.user.id) fail(400, 'This is your own product');
+    if (!(await canBuyFrom(req.user.role, p.retailer))) fail(403, 'You can only message your suppliers');
     seller = p.retailer;
     subject = p.title;
     unread = [seller];
   } else {
     if (req.user.role !== 'customer') fail(403, 'Only customers post requests');
-    unread = await User.find({ role: { $ne: 'customer' } }).distinct('_id');
+    unread = await User.find({ role: 'retailer' }).distinct('_id');
   }
   res.status(201).json(await Inquiry.create({ type, subject, text, seller, unread, buyer: req.user.id }));
 });
@@ -196,7 +214,7 @@ app.post('/api/inquiries/:id/reply', auth(), async (req, res) => {
   const i = await Inquiry.findById(req.params.id);
   const me = req.user.id;
   const people = i ? [i.buyer, i.seller].filter(Boolean).map(String) : [];
-  const allowed = i && (i.type === 'message' ? people.includes(me) : req.user.role !== 'customer');
+  const allowed = i && (i.type === 'message' ? people.includes(me) : req.user.role === 'retailer');
   if (!allowed) fail(403, 'You cannot reply to this');
   const user = await User.findById(me);
   await Inquiry.updateOne({ _id: i._id }, { $push: {
@@ -205,6 +223,9 @@ app.post('/api/inquiries/:id/reply', auth(), async (req, res) => {
   } });
   res.json({ ok: true });
 });
+
+
+
 
 app.use((err, req, res, next) => {
   if (req.file) removeImage(`/uploads/${req.file.filename}`);

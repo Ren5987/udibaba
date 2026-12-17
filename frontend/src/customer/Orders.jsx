@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { api, money } from '../shared/api';
 
-export default function Orders() {
+export default function Orders({ heading = 'My orders' }) {
   const [orders, setOrders] = useState([]);
   const [error, setError] = useState('');
-  useEffect(() => { api('/orders').then(setOrders).catch((e) => setError(e.message)); }, []);
+  useEffect(() => { api('/orders?view=bought').then(setOrders).catch((e) => setError(e.message)); }, []);
 
   return (<>
-    <h2>My orders</h2>
+    <h2>{heading}</h2>
     {error && <p className="error">{error}</p>}
     {!orders.length && <p>No orders yet.</p>}
     {orders.map((o) => (

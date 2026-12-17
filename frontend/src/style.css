@@ -45,3 +45,15 @@ article img { width:100%; aspect-ratio:4/3; object-fit:cover; }
 .badge { display:inline-block; min-width:20px; padding:0 6px; margin-left:4px; border-radius:999px; background:#d92d20; color:#fff; font-size:12px; font-weight:700; line-height:20px; text-align:center; }
 .thumb { width:64px; height:64px; object-fit:cover; border-radius:4px; }
 .row .thumb { flex:none; }
+
+/* Keep long text inside product cards */
+article { min-width:0; overflow-wrap:anywhere; }
+
+/* Show at most 3 lines of the description */
+article h3 + p + p:not(:last-of-type) {
+  display:-webkit-box;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:3;
+  overflow:hidden;
+}
+.desc { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
