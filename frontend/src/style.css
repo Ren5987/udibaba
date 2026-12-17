@@ -44,6 +44,17 @@ article img { width:100%; aspect-ratio:4/3; object-fit:cover; }
 .thumb { width:64px; height:64px; object-fit:cover; border-radius:4px; }
 .row .thumb { flex:none; }
 
+/* Keep long text inside product cards */
+article { min-width:0; overflow-wrap:anywhere; }
+
+/* Show at most 3 lines of the description */
+article h3 + p + p:not(:last-of-type) {
+  display:-webkit-box;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:3;
+  overflow:hidden; 
+}
+.desc { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
 .signin { max-width: 360px; margin: 48px auto; display: flex; flex-direction: column; gap: 16px; }
 .signin form { display: flex; flex-direction: column; gap: 16px; }
 .signin .social { display: flex; align-items: center; justify-content: center; gap: 10px; height: 48px; background: #fff; color: #000; border: 1px solid #777; border-radius: 8px; cursor: pointer; }
