@@ -7,14 +7,19 @@ import jwt from 'jsonwebtoken';
 import Stripe from 'stripe';
 import nodemailer from 'nodemailer';
 import multer from 'multer';
+import { OAuth2Client } from 'google-auth-library';
 import { randomUUID } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { User, Product, Order, Inquiry } from './models.js';
 
-const { DATABASE, JWT_SECRET, STRIPE_API_KEY, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS } = process.env;
+const { DATABASE, JWT_SECRET, STRIPE_API_KEY, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS,
+  GOOGLE_CLIENT_ID, FACEBOOK_APP_ID, FACEBOOK_APP_SECRET } = process.env;
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
 if (!DATABASE || !JWT_SECRET) throw new Error('Set DATABASE and JWT_SECRET in backend/.env');
+
+const ROLES = ['customer', 'retailer', 'manufacturer', 'wholesaler'];
+const google = new OAuth2Client();
 
 const app = express();
 app.use(cors({ origin: FRONTEND_URL }), express.json());
@@ -36,10 +41,14 @@ app.use('/uploads', express.static(uploadDir, { setHeaders: (res) => res.set('X-
 const removeImage = (url) => url?.startsWith('/uploads/') && unlink(uploadDir + url.slice(9)).catch(() => {});
 
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
-const auth = (role) => (req, res, next) => {
+const readToken = (req) => {
   try {
-    req.user = jwt.verify(req.headers.authorization?.split(' ')[1], JWT_SECRET);
-  } catch { return res.status(401).json({ message: 'Please log in again' }); }
+    return jwt.verify(req.headers.authorization?.split(' ')[1], JWT_SECRET);
+  } catch { return fail(401, 'Please log in again'); }
+};
+const auth = (role) => (req, res, next) => {
+  req.user = readToken(req);
+  if (!req.user.role) fail(403, 'Choose your account type first');
   const group = req.user.role === 'customer' ? 'customer' : 'retailer'; // 'retailer' means any seller
   if (role && group !== role) return res.status(403).json({ message: 'Your account type cannot do this' });
   next();
@@ -56,18 +65,63 @@ const mail = async (to, subject, text) => {
     await transport.sendMail({ from: SMTP_USER, to, subject, text });
   } catch (e) { console.error('Email failed:', e.message); }
 };
+const welcome = (u) => mail(u.email, 'Welcome to TradeDock', `Hi ${u.name}, your ${u.role} account is ready.`);
 
 // Accounts
 app.post('/api/register', async (req, res) => {
   const { name, email, password, role } = req.body;
   if (!password || password.length < 8) fail(400, 'Password needs at least 8 characters');
+  if (!ROLES.includes(role)) fail(400, 'Choose an account type');
   const user = await User.create({ name, email, role, password: await bcrypt.hash(String(password), 10) });
-  mail(user.email, 'Welcome to TradeDock', `Hi ${user.name}, your ${user.role} account is ready.`);
+  welcome(user);
   res.status(201).json(session(user));
 });
 app.post('/api/login', async (req, res) => {
   const user = await User.findOne({ email: String(req.body.email).toLowerCase() });
-  if (!user || !(await bcrypt.compare(String(req.body.password), user.password))) fail(401, 'Wrong email or password');
+  if (!user?.password || !(await bcrypt.compare(String(req.body.password), user.password))) fail(401, 'Wrong email or password');
+  res.json(session(user));
+});
+
+// Google and Facebook sign-in
+const socialUser = async (name, email) => {
+  const user = await User.findOne({ email: email.toLowerCase() });
+  if (!user) return User.create({ name, email });
+  // Sign-up emails are not verified, so never merge into a password account automatically
+  if (user.password) fail(409, 'This email has a password account. Enter it below and log in.');
+  return user;
+};
+app.post('/api/auth/google', async (req, res) => {
+  if (!GOOGLE_CLIENT_ID) fail(500, 'Google sign-in is not set up');
+  let profile;
+  try {
+    const ticket = await google.verifyIdToken({ idToken: req.body.credential, audience: GOOGLE_CLIENT_ID });
+    profile = ticket.getPayload();
+  } catch (e) {
+    console.error('Google token rejected:', e.message);
+    fail(401, 'Google sign-in failed');
+  }
+  if (!profile.email_verified) fail(401, 'Your Google email is not verified');
+  res.json(session(await socialUser(profile.name || profile.email, profile.email)));
+});
+app.post('/api/auth/facebook', async (req, res) => {
+  if (!FACEBOOK_APP_ID || !FACEBOOK_APP_SECRET) fail(500, 'Facebook sign-in is not set up');
+  const token = String(req.body.accessToken || '');
+  const graph = async (path, params) =>
+    (await fetch(`https://graph.facebook.com/${path}?${new URLSearchParams(params)}`)).json();
+  // Make sure the token was issued for this app, not someone else's
+  const check = await graph('debug_token', { input_token: token, access_token: `${FACEBOOK_APP_ID}|${FACEBOOK_APP_SECRET}` });
+  if (!check.data?.is_valid || check.data.app_id !== FACEBOOK_APP_ID) fail(401, 'Facebook sign-in failed');
+  const profile = await graph('me', { fields: 'name,email', access_token: token });
+  if (!profile.email) fail(400, 'Facebook did not share your email. Use Google or email instead.');
+  res.json(session(await socialUser(profile.name || profile.email, profile.email)));
+});
+app.post('/api/auth/role', async (req, res) => {
+  const { id } = readToken(req);
+  const { role } = req.body;
+  if (!ROLES.includes(role)) fail(400, 'Choose an account type');
+  const user = await User.findOneAndUpdate({ _id: id, role: null }, { role }, { new: true });
+  if (!user) fail(409, 'Account type is already set. Please sign in again.');
+  welcome(user);
   res.json(session(user));
 });
 

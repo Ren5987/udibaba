@@ -6,8 +6,8 @@ const num = (min) => ({ type: Number, required: true, min });
 export const User = model('User', new Schema({
   name: { type: String, required: true },
   email: { type: String, required: true, unique: true, lowercase: true },
-  password: { type: String, required: true },
-  role: { type: String, enum: ['customer', 'retailer', 'manufacturer', 'wholesaler'], required: true },
+  password: String, // empty for Google/Facebook accounts
+  role: { type: String, enum: ['customer', 'retailer', 'manufacturer', 'wholesaler'] }, // chosen after first sign-in
 }));
 
 export const Product = model('Product', new Schema({
