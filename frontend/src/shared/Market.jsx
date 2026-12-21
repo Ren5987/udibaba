@@ -2,49 +2,70 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api, money } from './api';
 import Description from './Description';
+import Gallery from './Gallery';
+import { toast, promptBox } from './ui';
+
+const SUPPLIER = { retailer: 'wholesalers', wholesaler: 'manufacturers' };
 
 export default function Market({ user, cart, add }) {
-  const [products, setProducts] = useState([]);
+  const [products, setProducts] = useState(null);
   const [q, setQ] = useState('');
+  const [error, setError] = useState('');
   const [params] = useSearchParams();
   const category = params.get('category') || '';
-  const canBuy = user.role !== 'manufacturer';
+  const supplier = SUPPLIER[user.role];
 
   useEffect(() => {
     const timer = setTimeout(() => api(`/products?${new URLSearchParams({ q, category })}`)
-      .then(setProducts).catch(() => setProducts([])), 250);
+      .then((d) => { setProducts(d); setError(''); })
+      .catch((e) => setError(e.message)), 250);
     return () => clearTimeout(timer);
   }, [q, category]);
 
   const inquire = async (p) => {
-    const text = prompt(`Your message about ${p.title}`);
+    const text = await promptBox({
+      title: `Message ${p.retailer?.name || 'the seller'}`,
+      message: `Ask about "${p.title}": price, stock, delivery or anything else.`,
+      placeholder: 'Write your message…',
+      confirmText: 'Send message',
+      multiline: true,
+    });
     if (!text) return;
     try {
       await api('/inquiries', 'POST', { type: 'message', productId: p._id, text });
-      alert('Message sent');
-    } catch (e) { alert(e.message); }
+      toast('Message sent. You will see the reply under Messages.');
+    } catch (e) { toast(e.message, 'error'); }
   };
 
   return (<>
-    <h2>Marketplace: {category || 'All categories'}</h2>
-    <input placeholder="Search products" value={q} onChange={(e) => setQ(e.target.value)} />
-    {!products.length && <p>No products from your suppliers yet.</p>}
+    <section className="hero">
+      <h1>Buy from {supplier}. Pay less per piece.</h1>
+      <input aria-label="Search products" placeholder="Search products" value={q} onChange={(e) => setQ(e.target.value)} />
+    </section>
+    <h2>{category || `Products from ${supplier}`}</h2>
+    {error && <p className="error">{error}</p>}
+    {products?.length === 0 && <p>No products from {supplier} yet.</p>}
     <div className="grid">
-      {products.map((p) => {
+      {products?.map((p) => {
         const inCart = cart.some((i) => i._id === p._id);
         return (
           <article key={p._id}>
-            {p.image && <img src={p.image} alt={p.title} />}
+            <Gallery product={p} />
             <h3>{p.title}</h3>
-            <p className="muted">{p.retailer?.name} ({p.retailer?.role})</p>
+            <p className="muted">Sold by {p.retailer?.name} ({p.retailer?.role})</p>
             <Description text={p.description} />
-            <p>{money(p.price)} from {p.moq} pieces<br />{money(p.bulkPrice)} from {p.bulkQty} pieces</p>
-            {canBuy && <>
-              <button className="primary" disabled={p.stock < p.moq || inCart} onClick={() => add(p)}>
-                {p.stock < p.moq ? 'Out of stock' : inCart ? 'In cart' : 'Add to cart'}
-              </button>{' '}
-              <button onClick={() => inquire(p)}>Send message</button>
-            </>}
+            <dl className="ladder">
+              <div><dt>{p.moq}+ pieces</dt><dd>{money(p.price)}</dd></div>
+              <div><dt>{p.bulkQty}+ pieces</dt><dd>{money(p.bulkPrice)}</dd></div>
+            </dl>
+            <button
+              className="primary"
+              disabled={p.stock < p.moq || inCart}
+              onClick={() => { add(p); toast(`${p.title} added to your cart`); }}
+            >
+              {p.stock < p.moq ? 'Out of stock' : inCart ? 'In cart' : 'Add to cart'}
+            </button>{' '}
+            <button onClick={() => inquire(p)}>Send message</button>
           </article>
         );
       })}

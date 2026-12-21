@@ -1,23 +1,31 @@
 import Description from '../shared/Description';
+import Gallery from '../shared/Gallery';
 import { api, money } from '../shared/api';
+import { toast, promptBox } from '../shared/ui';
 
 export default function ProductCard({ p, user, cart, add, favorites, toggle }) {
   const inCart = cart.some((i) => i._id === p._id);
   const saved = favorites.some((i) => i._id === p._id);
 
   const inquire = async () => {
-    if (!user) return alert('Please sign in first');
-    const text = prompt(`Your question about ${p.title}`);
+    if (!user) return toast('Please sign in to message the seller', 'info');
+    const text = await promptBox({
+      title: `Message ${p.retailer?.name || 'the seller'}`,
+      message: `Ask about "${p.title}": price, stock, delivery or anything else.`,
+      placeholder: 'Write your message…',
+      confirmText: 'Send message',
+      multiline: true,
+    });
     if (!text) return;
     try {
       await api('/inquiries', 'POST', { type: 'message', productId: p._id, text });
-      alert('Inquiry sent');
-    } catch (e) { alert(e.message); }
+      toast('Message sent. You will see the reply under Messages.');
+    } catch (e) { toast(e.message, 'error'); }
   };
 
   return (
     <article>
-      {p.image && <img src={p.image} alt={p.title} />}
+      <Gallery product={p} />
       <h3>{p.title}</h3>
       <p className="muted">Sold by {p.retailer?.name}</p>
       <Description text={p.description} />
@@ -25,7 +33,11 @@ export default function ProductCard({ p, user, cart, add, favorites, toggle }) {
         <div><dt>{p.moq}+ pieces</dt><dd>{money(p.price)}</dd></div>
         <div><dt>{p.bulkQty}+ pieces</dt><dd>{money(p.bulkPrice)}</dd></div>
       </dl>
-      <button className="primary" disabled={p.stock < p.moq || inCart} onClick={() => add(p)}>
+      <button
+        className="primary"
+        disabled={p.stock < p.moq || inCart}
+        onClick={() => { add(p); toast(`${p.title} added to your cart`); }}
+      >
         {p.stock < p.moq ? 'Out of stock' : inCart ? 'In cart' : 'Add to cart'}
       </button>{' '}
       <button onClick={inquire}>Send inquiry</button>{' '}
