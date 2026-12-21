@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, money } from './api';
-import Description from './Description';
 import CardImage from './CardImage';
 import { toast, promptBox } from './ui';
 
@@ -51,29 +50,29 @@ export default function Market({ user, cart, add }) {
     <h2>{category || `Products from ${supplier}`}</h2>
     {error && <p className="error">{error}</p>}
     {products?.length === 0 && <p>No products from {supplier} yet.</p>}
-    <div className="grid">
+    <div className="product-grid">
       {products?.map((p) => {
         const inCart = cart.some((i) => i._id === p._id);
         return (
-          <article key={p._id} className="cursor-pointer self-start" onClick={(e) => open(e, p)}>
+          <article key={p._id} className="product-card" onClick={(e) => open(e, p)}>
             <CardImage product={p} />
-            <h3 className="m-0 my-2 line-clamp-2 min-h-[3rem] break-words text-lg leading-6">
+            <h3 className="product-title">
               <Link to={`/product/${p._id}`} title={p.title} className="text-inherit no-underline hover:underline">{p.title}</Link>
             </h3>
-            <p className="muted">Sold by {p.retailer?.name} ({p.retailer?.role})</p>
-            <Description text={p.description} />
-            <dl className="ladder">
-              <div><dt>{p.moq}+ pieces</dt><dd>{money(p.price)}</dd></div>
-              <div><dt>{p.bulkQty}+ pieces</dt><dd>{money(p.bulkPrice)}</dd></div>
-            </dl>
-            <button
-              className="primary"
-              disabled={p.stock < p.moq || inCart}
-              onClick={() => { add(p); toast(`${p.title} added to your cart`); }}
-            >
-              {p.stock < p.moq ? 'Out of stock' : inCart ? 'In cart' : 'Add to cart'}
-            </button>{' '}
-            <button onClick={() => inquire(p)}>Send message</button>
+            <div className="product-price">{money(p.bulkPrice)} - {money(p.price)}</div>
+            <div className="product-meta">MOQ: {p.moq} pieces</div>
+            <div className="product-meta">{p.bulkQty}+ pieces: {money(p.bulkPrice)}</div>
+            <div className="product-seller">{p.retailer?.name} ({p.retailer?.role})</div>
+            <div className="product-actions">
+              <button
+                className="primary"
+                disabled={p.stock < p.moq || inCart}
+                onClick={() => { add(p); toast(`${p.title} added to your cart`); }}
+              >
+                {p.stock < p.moq ? 'Out of stock' : inCart ? 'In cart' : 'Add to cart'}
+              </button>
+              <button onClick={() => inquire(p)}>Message</button>
+            </div>
           </article>
         );
       })}

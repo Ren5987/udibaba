@@ -14,6 +14,9 @@ import { unlink } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { User, Product, Order, Inquiry, Verification, Category, Review } from './models.js';
 import { recommend } from './related.js';
+import { createReadStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { saveDoc, sendDoc, removeDoc, removeMedia } from './storage.js';
 
 const { DATABASE, JWT_SECRET, STRIPE_API_KEY, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS,
   GOOGLE_CLIENT_ID, FACEBOOK_APP_ID, FACEBOOK_APP_SECRET } = process.env;
@@ -50,25 +53,40 @@ const upload = multer({
   },
 }).fields([{ name: 'images', maxCount: MAX_IMAGES }, { name: 'videos', maxCount: MAX_VIDEOS }]);
 app.use('/uploads', express.static(uploadDir, { setHeaders: (res) => res.set('X-Content-Type-Options', 'nosniff') }));
-const removeMedia = (url) => url?.startsWith('/uploads/') && unlink(uploadDir + url.slice(9)).catch(() => {});
+// If the file isn't in the uploads folder, look for it in MongoDB
+app.get('/uploads/:name', async (req, res, next) => {
+  const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'media' });
+  const [file] = await bucket.find({ filename: req.params.name }).toArray();
+  if (!file) return res.status(404).send('File not found');
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.type(file.metadata?.contentType || 'application/octet-stream');
+  bucket.openDownloadStream(file._id).on('error', next).pipe(res);
+});
+
+const mediaBucket = () => new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'media' });
+
+
+// Copies new uploads into MongoDB, then removes the temporary copy on disk
+const toMongo = async (req, res, next) => {
+  for (const f of Object.values(req.files || {}).flat()) {
+    await pipeline(createReadStream(f.path), mediaBucket().openUploadStream(f.filename, { metadata: { contentType: f.mimetype } }));
+    await unlink(f.path);
+  }
+  next();
+};
 const uploadedFiles = (req) => Object.values(req.files || {}).flat().filter((f) => f.destination === uploadDir);
 
 // Seller documents (private: never served statically)
-const docDir = fileURLToPath(new URL('./documents/', import.meta.url));
 const docTypes = { 'application/pdf': '.pdf', 'image/jpeg': '.jpg', 'image/png': '.png' };
 const DOC_KEYS = ['citizenship', 'registration', 'pan', 'bank', 'other', 'categoryPrimary', 'categorySecondary'];
 const REQUIRED_DOCS = ['citizenship', 'registration', 'pan', 'bank', 'categoryPrimary'];
 const docUpload = multer({
-  storage: multer.diskStorage({
-    destination: docDir,
-    filename: (req, file, cb) => cb(null, randomUUID() + docTypes[file.mimetype]),
-  }),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (req, file, cb) => docTypes[file.mimetype]
     ? cb(null, true)
     : cb(Object.assign(new Error('Use a PDF, JPG or PNG file'), { status: 400 })),
 }).fields(DOC_KEYS.map((name) => ({ name, maxCount: 1 })));
-const removeDoc = (name) => name && unlink(docDir + name).catch(() => {});
 
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const readToken = (req) => {
@@ -196,9 +214,14 @@ app.post('/api/verification', auth('customer'), docUpload, async (req, res) => {
     const replaced = (old?.documents || []).filter((d) => req.files?.[d.key]?.[0]);
     const kept = (old?.documents || []).filter((d) => !req.files?.[d.key]?.[0])
       .map((d) => ({ key: d.key, file: d.file, originalName: d.originalName }));
-    const fresh = DOC_KEYS.filter((k) => req.files?.[k]?.[0]).map((k) => ({
-      key: k, file: req.files[k][0].filename, originalName: req.files[k][0].originalname,
-    }));
+    const fresh = [];
+    for (const k of DOC_KEYS) {
+      const f = req.files?.[k]?.[0];
+      if (!f) continue;
+      f.filename = randomUUID() + docTypes[f.mimetype];
+      await saveDoc(f.filename, f.buffer, f.mimetype);
+      fresh.push({ key: k, file: f.filename, originalName: f.originalname });
+    }
 
     const data = {
       role: clean('role'),
@@ -237,7 +260,7 @@ app.get('/api/admin/verifications/:id/documents/:key', adminOnly, async (req, re
   const v = await Verification.findById(req.params.id);
   const doc = v?.documents.find((d) => d.key === req.params.key);
   if (!doc) fail(404, 'Document not found');
-  res.sendFile(docDir + doc.file, { headers: { 'X-Content-Type-Options': 'nosniff' } });
+  await sendDoc(res, doc.file);
 });
 app.patch('/api/admin/verifications/:id', adminOnly, async (req, res) => {
   const { status, note } = req.body;
@@ -308,12 +331,12 @@ app.get('/api/products', async (req, res) => {
   res.json(await Product.find(filter).populate('retailer', 'name role').sort('-createdAt').limit(60));
 });
 app.get('/api/my-products', auth('retailer'), async (req, res) => res.json(await Product.find({ retailer: req.user.id }).sort('-createdAt')));
-app.post('/api/products', auth('retailer'), upload, async (req, res) => {
+app.post('/api/products', auth('retailer'), upload, toMongo, async (req, res) => {
   await checkCategory(req.body.category);
   const { set } = buildMedia(req);
   res.status(201).json(await Product.create({ ...fields(req), ...set, retailer: req.user.id }));
 });
-app.put('/api/products/:id', auth('retailer'), upload, async (req, res) => {
+app.put('/api/products/:id', auth('retailer'), upload, toMongo, async (req, res) => {
   const mine = { _id: req.params.id, retailer: req.user.id };
   const old = await Product.findOne(mine);
   if (!old) fail(404, 'Product not found');
@@ -328,7 +351,6 @@ app.delete('/api/products/:id', auth('retailer'), async (req, res) => {
   if (p) [...(p.images || []), ...(p.videos || []), p.image].filter(Boolean).forEach(removeMedia);
   res.json({ ok: true });
 });
-
 
 // Product page: one product, similar products, reviews
 const findVisible = async (req) => {
@@ -557,7 +579,7 @@ app.post('/api/inquiries/:id/reply', auth(), async (req, res) => {
 
 app.use('/api/admin', adminRouter);
 app.use((err, req, res, next) => {
-  uploadedFiles(req).forEach((f) => unlink(f.path).catch(() => {})); // a failed save never leaves files behind
+  uploadedFiles(req).forEach((f) => removeMedia(`/uploads/${f.filename}`)); // a failed save never leaves files behind
   const status = err.status || (err.code === 11000 || ['ValidationError', 'CastError', 'MulterError'].includes(err.name) ? 400 : 500);
   if (status === 500) console.error(err);
   const duplicate = err.keyPattern?.key ? 'That category already exists' : 'That email is already registered';

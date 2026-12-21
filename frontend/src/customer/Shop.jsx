@@ -25,7 +25,7 @@ export default function Shop(props) {
     <h2>{category || 'All products'}</h2>
     {error && <p className="error">{error}</p>}
     {products?.length === 0 && <p>No products found.</p>}
-    <div className="grid">
+    <div className="product-grid">
       {products?.map((p) => <ProductCard key={p._id} p={p} {...props} />)}
     </div>
   </>);

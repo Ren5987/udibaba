@@ -1,17 +1,11 @@
 import 'dotenv/config';
 import { Router } from 'express';
 import jwt from 'jsonwebtoken';
-import { unlink } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { User, Product, Order, Verification, Category } from './models.js';
+import { removeMedia, removeDoc } from './storage.js';
 
 const { JWT_SECRET } = process.env;
 const ROLES = ['customer', 'retailer', 'wholesaler', 'manufacturer'];
-
-const uploadDir = fileURLToPath(new URL('./uploads/', import.meta.url));
-const docDir = fileURLToPath(new URL('./documents/', import.meta.url));
-const removeMedia = (url) => url?.startsWith('/uploads/') && unlink(uploadDir + url.slice(9)).catch(() => {});
-const removeDoc = (name) => name && unlink(docDir + name).catch(() => {});
 const productMedia = (p) => [...(p.images || []), ...(p.videos || []), p.image].filter(Boolean);
 
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
