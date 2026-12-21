@@ -1,3 +1,4 @@
+import adminRouter from './admin.js';
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
@@ -11,34 +12,62 @@ import { OAuth2Client } from 'google-auth-library';
 import { randomUUID } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { User, Product, Order, Inquiry } from './models.js';
+import { User, Product, Order, Inquiry, Verification, Category } from './models.js';
 
 const { DATABASE, JWT_SECRET, STRIPE_API_KEY, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS,
   GOOGLE_CLIENT_ID, FACEBOOK_APP_ID, FACEBOOK_APP_SECRET } = process.env;
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
 if (!DATABASE || !JWT_SECRET) throw new Error('Set DATABASE and JWT_SECRET in backend/.env');
 
-const ROLES = ['customer', 'retailer', 'manufacturer', 'wholesaler'];
+const SELLER_TYPES = ['retailer', 'manufacturer', 'wholesaler'];
+// The buying chain: each role can only see, buy from and contact the seller type on its right
+const SELLERS_FOR = { customer: 'retailer', retailer: 'wholesaler', wholesaler: 'manufacturer' };
+const DEFAULT_CATEGORIES = ['Electronics', 'Clothing', 'Home', 'Beauty', 'Food', 'Machinery'];
 const google = new OAuth2Client();
 
 const app = express();
 app.use(cors({ origin: FRONTEND_URL }), express.json());
 
-// Image uploads
+// Product photos and videos (public)
 const uploadDir = fileURLToPath(new URL('./uploads/', import.meta.url));
-const types = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' };
+const imageTypes = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' };
+const videoTypes = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov' };
+const MAX_IMAGES = 8;
+const MAX_VIDEOS = 2;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const upload = multer({
   storage: multer.diskStorage({
     destination: uploadDir,
-    filename: (req, file, cb) => cb(null, randomUUID() + types[file.mimetype]),
+    filename: (req, file, cb) => cb(null, randomUUID() + (imageTypes[file.mimetype] || videoTypes[file.mimetype])),
   }),
-  limits: { fileSize: 2 * 1024 * 1024 },
-  fileFilter: (req, file, cb) => types[file.mimetype]
-    ? cb(null, true)
-    : cb(Object.assign(new Error('Use a JPG, PNG or WEBP image'), { status: 400 })),
-});
+  limits: { fileSize: 50 * 1024 * 1024, files: MAX_IMAGES + MAX_VIDEOS },
+  fileFilter: (req, file, cb) => {
+    const ok = file.fieldname === 'images' ? imageTypes[file.mimetype]
+      : file.fieldname === 'videos' ? videoTypes[file.mimetype] : null;
+    ok ? cb(null, true)
+      : cb(Object.assign(new Error('Use JPG, PNG or WEBP photos and MP4, WEBM or MOV videos'), { status: 400 }));
+  },
+}).fields([{ name: 'images', maxCount: MAX_IMAGES }, { name: 'videos', maxCount: MAX_VIDEOS }]);
 app.use('/uploads', express.static(uploadDir, { setHeaders: (res) => res.set('X-Content-Type-Options', 'nosniff') }));
-const removeImage = (url) => url?.startsWith('/uploads/') && unlink(uploadDir + url.slice(9)).catch(() => {});
+const removeMedia = (url) => url?.startsWith('/uploads/') && unlink(uploadDir + url.slice(9)).catch(() => {});
+const uploadedFiles = (req) => Object.values(req.files || {}).flat().filter((f) => f.destination === uploadDir);
+
+// Seller documents (private: never served statically)
+const docDir = fileURLToPath(new URL('./documents/', import.meta.url));
+const docTypes = { 'application/pdf': '.pdf', 'image/jpeg': '.jpg', 'image/png': '.png' };
+const DOC_KEYS = ['citizenship', 'registration', 'pan', 'bank', 'other', 'categoryPrimary', 'categorySecondary'];
+const REQUIRED_DOCS = ['citizenship', 'registration', 'pan', 'bank', 'categoryPrimary'];
+const docUpload = multer({
+  storage: multer.diskStorage({
+    destination: docDir,
+    filename: (req, file, cb) => cb(null, randomUUID() + docTypes[file.mimetype]),
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => docTypes[file.mimetype]
+    ? cb(null, true)
+    : cb(Object.assign(new Error('Use a PDF, JPG or PNG file'), { status: 400 })),
+}).fields(DOC_KEYS.map((name) => ({ name, maxCount: 1 })));
+const removeDoc = (name) => name && unlink(docDir + name).catch(() => {});
 
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const readToken = (req) => {
@@ -46,16 +75,26 @@ const readToken = (req) => {
     return jwt.verify(req.headers.authorization?.split(' ')[1], JWT_SECRET);
   } catch { return fail(401, 'Please log in again'); }
 };
+const viewer = (req) => { // logged-out visitors count as customers
+  try { return jwt.verify(req.headers.authorization?.split(' ')[1], JWT_SECRET); }
+  catch { return { role: 'customer' }; }
+};
 const auth = (role) => (req, res, next) => {
   req.user = readToken(req);
-  if (!req.user.role) fail(403, 'Choose your account type first');
   const group = req.user.role === 'customer' ? 'customer' : 'retailer'; // 'retailer' means any seller
   if (role && group !== role) return res.status(403).json({ message: 'Your account type cannot do this' });
   next();
 };
+// Admin = the user's "admin" field in the database is 1
+const adminOnly = async (req, res, next) => {
+  req.user = readToken(req);
+  const user = await User.findById(req.user.id);
+  if (!user || user.admin !== 1) fail(403, 'Admins only');
+  next();
+};
 const session = (u) => ({
   token: jwt.sign({ id: u.id, role: u.role }, JWT_SECRET, { expiresIn: '7d' }),
-  user: { id: u.id, name: u.name, email: u.email, role: u.role },
+  user: { id: u.id, name: u.name, email: u.email, role: u.role, isAdmin: u.admin === 1 },
 });
 const mail = async (to, subject, text) => {
   if (!SMTP_HOST) return;
@@ -65,14 +104,13 @@ const mail = async (to, subject, text) => {
     await transport.sendMail({ from: SMTP_USER, to, subject, text });
   } catch (e) { console.error('Email failed:', e.message); }
 };
-const welcome = (u) => mail(u.email, 'Welcome to TradeDock', `Hi ${u.name}, your ${u.role} account is ready.`);
+const welcome = (u) => mail(u.email, 'Welcome to TradeDock', `Hi ${u.name}, your account is ready.`);
 
-// Accounts
+// Accounts: everyone starts as a customer
 app.post('/api/register', async (req, res) => {
-  const { name, email, password, role } = req.body;
+  const { name, email, password } = req.body;
   if (!password || password.length < 8) fail(400, 'Password needs at least 8 characters');
-  if (!ROLES.includes(role)) fail(400, 'Choose an account type');
-  const user = await User.create({ name, email, role, password: await bcrypt.hash(String(password), 10) });
+  const user = await User.create({ name, email, role: 'customer', password: await bcrypt.hash(String(password), 10) });
   welcome(user);
   res.status(201).json(session(user));
 });
@@ -81,13 +119,23 @@ app.post('/api/login', async (req, res) => {
   if (!user?.password || !(await bcrypt.compare(String(req.body.password), user.password))) fail(401, 'Wrong email or password');
   res.json(session(user));
 });
+app.get('/api/me', async (req, res) => {
+  const user = await User.findById(readToken(req).id);
+  if (!user) fail(401, 'Please log in again');
+  res.json(session(user));
+});
 
 // Google and Facebook sign-in
 const socialUser = async (name, email) => {
   const user = await User.findOne({ email: email.toLowerCase() });
-  if (!user) return User.create({ name, email });
+  if (!user) {
+    const created = await User.create({ name, email, role: 'customer' });
+    welcome(created);
+    return created;
+  }
   // Sign-up emails are not verified, so never merge into a password account automatically
-  if (user.password) fail(409, 'This email has a password account. Enter it below and log in.');
+  if (user.password) fail(409, 'This email has a password account. Please sign in with your password.');
+  if (!user.role) { user.role = 'customer'; await user.save(); }
   return user;
 };
 app.post('/api/auth/google', async (req, res) => {
@@ -115,69 +163,162 @@ app.post('/api/auth/facebook', async (req, res) => {
   if (!profile.email) fail(400, 'Facebook did not share your email. Use Google or email instead.');
   res.json(session(await socialUser(profile.name || profile.email, profile.email)));
 });
-app.post('/api/auth/role', async (req, res) => {
-  const { id } = readToken(req);
-  const { role } = req.body;
-  if (!ROLES.includes(role)) fail(400, 'Choose an account type');
-  const user = await User.findOneAndUpdate({ _id: id, role: null }, { role }, { new: true });
-  if (!user) fail(409, 'Account type is already set. Please sign in again.');
-  welcome(user);
-  res.json(session(user));
+
+// Seller application
+app.get('/api/verification', auth(), async (req, res) => {
+  const v = await Verification.findOne({ user: req.user.id }).select('-documents.file').lean();
+  res.json(v || { status: 'none' });
+});
+app.post('/api/verification', auth('customer'), docUpload, async (req, res) => {
+  const uploaded = Object.values(req.files || {}).flat();
+  try {
+    const clean = (k) => String(req.body[k] ?? '').trim();
+    if (!SELLER_TYPES.includes(clean('role'))) fail(400, 'Choose a seller type');
+    if (['businessName', 'registrationNumber', 'address', 'city', 'phone'].some((k) => !clean(k))) fail(400, 'Fill in all required business details');
+    if (!/^\d{9}$/.test(clean('pan'))) fail(400, 'PAN must be 9 digits');
+    if (clean('vat') && !/^\d{9}$/.test(clean('vat'))) fail(400, 'VAT number must be 9 digits');
+    if (clean('agree') !== 'true') fail(400, 'You must accept the seller agreement');
+    if (REQUIRED_DOCS.some((k) => !req.files?.[k]?.[0])) fail(400, 'Upload all required documents');
+
+    const old = await Verification.findOne({ user: req.user.id });
+    if (old?.status === 'pending') fail(409, 'Your application is already under review');
+
+    const data = {
+      role: clean('role'),
+      businessName: clean('businessName'),
+      registrationNumber: clean('registrationNumber'),
+      pan: clean('pan'),
+      vat: clean('vat'),
+      address: clean('address'),
+      city: clean('city'),
+      phone: clean('phone'),
+      businessEmail: clean('businessEmail'),
+      agreedAt: new Date(),
+      status: 'pending',
+      note: '',
+      documents: DOC_KEYS.filter((k) => req.files?.[k]?.[0]).map((k) => ({
+        key: k, file: req.files[k][0].filename, originalName: req.files[k][0].originalname,
+      })),
+    };
+    const oldFiles = old?.documents?.map((d) => d.file) || [];
+    if (old) await Object.assign(old, data).save();
+    else await Verification.create({ ...data, user: req.user.id });
+    oldFiles.forEach(removeDoc);
+    res.status(201).json({ ok: true });
+  } catch (e) {
+    uploaded.forEach((f) => removeDoc(f.filename));
+    throw e;
+  }
+});
+app.get('/api/admin/verifications', adminOnly, async (req, res) =>
+  res.json(await Verification.find({ status: 'pending' }).populate('user', 'name email').select('-documents.file').sort('createdAt')));
+app.get('/api/admin/verifications/:id/documents/:key', adminOnly, async (req, res) => {
+  const v = await Verification.findById(req.params.id);
+  const doc = v?.documents.find((d) => d.key === req.params.key);
+  if (!doc) fail(404, 'Document not found');
+  res.sendFile(docDir + doc.file, { headers: { 'X-Content-Type-Options': 'nosniff' } });
+});
+app.patch('/api/admin/verifications/:id', adminOnly, async (req, res) => {
+  const { status, note } = req.body;
+  if (!['approved', 'rejected'].includes(status)) fail(400, 'Invalid decision');
+  const v = await Verification.findById(req.params.id);
+  if (!v) fail(404, 'Not found');
+  v.status = status;
+  v.note = String(note || '');
+  await v.save();
+  const user = await User.findById(v.user);
+  if (status === 'approved') { user.role = v.role; await user.save(); }
+  mail(user.email, 'Your seller application', status === 'approved'
+    ? `Approved! Your account is now a ${v.role} account. Open ${FRONTEND_URL}`
+    : `Your application was rejected. ${v.note}`.trim());
+  res.json({ ok: true });
+});
+
+// Categories: a built-in list plus anything sellers add
+const allCategories = async () => [
+  ...DEFAULT_CATEGORIES,
+  ...(await Category.find().sort('key').lean()).map((c) => c.name),
+];
+app.get('/api/categories', async (req, res) => res.json(await allCategories()));
+app.post('/api/categories', auth('retailer'), async (req, res) => {
+  const name = String(req.body.name ?? '').trim().replace(/\s+/g, ' ');
+  if (name.length < 2 || name.length > 30) fail(400, 'Category name must be 2 to 30 characters');
+  if (!/^[\p{L}\p{N} &'\-,.]+$/u.test(name)) fail(400, 'Use only letters, numbers and simple punctuation');
+  const key = name.toLowerCase();
+  if ((await allCategories()).some((c) => c.toLowerCase() === key)) fail(409, 'That category already exists');
+  const created = await Category.create({ name, key, createdBy: req.user.id });
+  res.status(201).json({ name: created.name });
 });
 
 // Products
-const fields = (req) => ({
-  ...Object.fromEntries(['title', 'category', 'description', 'price', 'moq', 'bulkQty', 'bulkPrice', 'stock']
-    .filter((k) => req.body[k] !== undefined).map((k) => [k, req.body[k]])),
-  ...(req.file && { image: `/uploads/${req.file.filename}` }),
-});
-
-
-const supplierOf = { customer: 'retailer', retailer: 'wholesaler', wholesaler: 'manufacturer' };
-
+const fields = (req) => Object.fromEntries(
+  ['title', 'category', 'description', 'price', 'moq', 'bulkQty', 'bulkPrice', 'stock']
+    .filter((k) => req.body[k] !== undefined).map((k) => [k, req.body[k]]));
+const checkCategory = async (category) => {
+  if (category !== undefined && !(await allCategories()).includes(String(category))) fail(400, 'Choose a valid category');
+};
+const parseList = (value) => {
+  try { const list = JSON.parse(value); return Array.isArray(list) ? list.map(String) : []; } catch { return []; }
+};
+// Works out the final photo and video lists: what the seller kept plus what they just uploaded
+const buildMedia = (req, old) => {
+  const files = req.files || {};
+  const oldImages = old ? (old.images?.length ? old.images : old.image ? [old.image] : []) : [];
+  const oldVideos = old?.videos || [];
+  const keptImages = parseList(req.body.keepImages).filter((u) => oldImages.includes(u));
+  const keptVideos = parseList(req.body.keepVideos).filter((u) => oldVideos.includes(u));
+  const images = [...keptImages, ...(files.images || []).map((f) => `/uploads/${f.filename}`)];
+  const videos = [...keptVideos, ...(files.videos || []).map((f) => `/uploads/${f.filename}`)];
+  if (images.length > MAX_IMAGES) fail(400, `Up to ${MAX_IMAGES} photos per product`);
+  if (videos.length > MAX_VIDEOS) fail(400, `Up to ${MAX_VIDEOS} videos per product`);
+  if ((files.images || []).some((f) => f.size > MAX_IMAGE_BYTES)) fail(400, 'Each photo must be 5 MB or smaller');
+  return {
+    set: { images, videos, image: images[0] || '' },
+    removed: [...oldImages.filter((u) => !images.includes(u)), ...oldVideos.filter((u) => !videos.includes(u))],
+  };
+};
 app.get('/api/products', async (req, res) => {
-  let role = 'customer'; // visitors see what customers see
-  try { role = jwt.verify(req.headers.authorization.split(' ')[1], JWT_SECRET).role; } catch {}
+  const sellerType = SELLERS_FOR[viewer(req).role];
+  if (!sellerType) return res.json([]); // manufacturers have no one to buy from
+  const sellers = await User.find({ role: sellerType }).distinct('_id');
   const q = String(req.query.q || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const sellers = await User.find({ role: supplierOf[role] || 'manufacturer' }).distinct('_id');
   const filter = { title: new RegExp(q, 'i'), retailer: { $in: sellers } };
   if (req.query.category) filter.category = String(req.query.category);
   res.json(await Product.find(filter).populate('retailer', 'name role').sort('-createdAt').limit(60));
 });
-
-
-
-app.get('/api/my-products', auth('retailer'), async (req, res) => res.json(await Product.find({ retailer: req.user.id })));
-app.post('/api/products', auth('retailer'), upload.single('image'), async (req, res) =>
-  res.status(201).json(await Product.create({ ...fields(req), retailer: req.user.id })));
-app.put('/api/products/:id', auth('retailer'), upload.single('image'), async (req, res) => {
+app.get('/api/my-products', auth('retailer'), async (req, res) => res.json(await Product.find({ retailer: req.user.id }).sort('-createdAt')));
+app.post('/api/products', auth('retailer'), upload, async (req, res) => {
+  await checkCategory(req.body.category);
+  const { set } = buildMedia(req);
+  res.status(201).json(await Product.create({ ...fields(req), ...set, retailer: req.user.id }));
+});
+app.put('/api/products/:id', auth('retailer'), upload, async (req, res) => {
   const mine = { _id: req.params.id, retailer: req.user.id };
   const old = await Product.findOne(mine);
   if (!old) fail(404, 'Product not found');
-  const updated = await Product.findOneAndUpdate(mine, fields(req), { new: true, runValidators: true });
-  if (req.file) removeImage(old.image);
+  await checkCategory(req.body.category);
+  const { set, removed } = buildMedia(req, old);
+  const updated = await Product.findOneAndUpdate(mine, { ...fields(req), ...set }, { new: true, runValidators: true });
+  removed.forEach(removeMedia);
   res.json(updated);
 });
 app.delete('/api/products/:id', auth('retailer'), async (req, res) => {
   const p = await Product.findOneAndDelete({ _id: req.params.id, retailer: req.user.id });
-  removeImage(p?.image);
+  if (p) [...(p.images || []), ...(p.videos || []), p.image].filter(Boolean).forEach(removeMedia);
   res.json({ ok: true });
 });
 
-
-
-
-// Checkout and orders
-const canBuyFrom = async (buyerRole, sellerId) =>
-  Boolean(await User.exists({ _id: sellerId, role: supplierOf[buyerRole] || 'none' }));
-
+// Checkout and orders (customers buy from retailers, retailers from wholesalers, wholesalers from manufacturers)
 app.post('/api/checkout', auth(), async (req, res) => {
   if (!STRIPE_API_KEY) fail(500, 'Payments are not set up yet');
+  const sellerType = SELLERS_FOR[req.user.role];
+  if (!sellerType) fail(403, 'Your account type cannot buy products');
   const items = [];
   for (const { id, qty } of req.body.items || []) {
     const p = await Product.findById(String(id));
     if (!p) fail(400, 'A product in your cart no longer exists');
-    if (!(await canBuyFrom(req.user.role, p.retailer))) fail(403, `You cannot buy ${p.title}. Remove it from your cart.`);
+    const seller = await User.findById(p.retailer);
+    if (seller?.role !== sellerType) fail(403, `${p.title} is not available to your account type`);
     if (!Number.isInteger(qty) || qty < p.moq || qty > p.stock) fail(400, `${p.title}: order between ${p.moq} and ${p.stock}`);
     items.push({ product: p._id, retailer: p.retailer, title: p.title, qty, price: qty >= p.bulkQty ? p.bulkPrice : p.price });
   }
@@ -208,10 +349,11 @@ app.post('/api/orders/confirm', auth(), async (req, res) => {
   res.json({ ok: true });
 });
 app.get('/api/orders', auth(), async (req, res) => {
-  const sold = req.user.role !== 'customer' && req.query.view !== 'bought';
-  const orders = await Order.find(sold ? { 'items.retailer': req.user.id, status: 'paid' } : { customer: req.user.id })
+  // Anything I bought (customers always, sellers with ?view=bought) versus orders I sell
+  const mine = req.user.role === 'customer' || req.query.view === 'bought';
+  const orders = await Order.find(mine ? { customer: req.user.id } : { 'items.retailer': req.user.id, status: 'paid' })
     .populate('customer', 'name email').sort('-createdAt').lean();
-  if (sold) orders.forEach((o) => {
+  if (!mine) orders.forEach((o) => {
     o.items = o.items.filter((i) => String(i.retailer) === req.user.id);
     o.total = o.items.reduce((s, i) => s + i.qty * i.price, 0);
   });
@@ -227,7 +369,7 @@ app.patch('/api/orders/:id/ship', auth('retailer'), async (req, res) => {
 const visible = (user, type) => {
   if (type === 'message') return { type, $or: [{ buyer: user.id }, { seller: user.id }] };
   if (user.role === 'customer') return { type, buyer: user.id };
-  return user.role === 'retailer' ? { type } : { type, _id: null }; // customer requests go to retailers
+  return user.role === 'retailer' ? { type } : { type, _id: null }; // only retailers see customer RFQs
 };
 app.get('/api/notifications', auth(), async (req, res) => {
   const me = new mongoose.Types.ObjectId(req.user.id);
@@ -254,7 +396,8 @@ app.post('/api/inquiries', auth(), async (req, res) => {
   if (type === 'message') {
     const p = await Product.findById(String(productId));
     if (!p) fail(404, 'Product not found');
-    if (!(await canBuyFrom(req.user.role, p.retailer))) fail(403, 'You can only message your suppliers');
+    const owner = await User.findById(p.retailer);
+    if (owner?.role !== SELLERS_FOR[req.user.role]) fail(403, 'You cannot contact this seller');
     seller = p.retailer;
     subject = p.title;
     unread = [seller];
@@ -278,14 +421,13 @@ app.post('/api/inquiries/:id/reply', auth(), async (req, res) => {
   res.json({ ok: true });
 });
 
-
-
-
+app.use('/api/admin', adminRouter);
 app.use((err, req, res, next) => {
-  if (req.file) removeImage(`/uploads/${req.file.filename}`);
+  uploadedFiles(req).forEach((f) => unlink(f.path).catch(() => {})); // a failed save never leaves files behind
   const status = err.status || (err.code === 11000 || ['ValidationError', 'CastError', 'MulterError'].includes(err.name) ? 400 : 500);
   if (status === 500) console.error(err);
-  res.status(status).json({ message: err.code === 11000 ? 'That email is already registered' : status === 500 && !err.status ? 'Something went wrong' : err.message });
+  const duplicate = err.keyPattern?.key ? 'That category already exists' : 'That email is already registered';
+  res.status(status).json({ message: err.code === 11000 ? duplicate : status === 500 && !err.status ? 'Something went wrong' : err.message });
 });
 
 await mongoose.connect(DATABASE);

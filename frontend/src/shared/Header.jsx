@@ -1,7 +1,8 @@
 import { Link } from 'react-router-dom';
-import { categories } from './categories';
+import { useCategories } from './categories';
 
 export default function Header({ title, children, showCategories, base = '/' }) {
+  const categories = useCategories();
   return (
     <header>
       <div className="bar">
@@ -13,7 +14,7 @@ export default function Header({ title, children, showCategories, base = '/' }) 
           <button className="trigger">☰ All categories</button>
           <div className="menu">
             <Link to={base}>All products</Link>
-            {categories.map((c) => <Link key={c} to={`${base}?category=${c}`}>{c}</Link>)}
+            {categories.map((c) => <Link key={c} to={`${base}?category=${encodeURIComponent(c)}`}>{c}</Link>)}
           </div>
         </div>
       )}
