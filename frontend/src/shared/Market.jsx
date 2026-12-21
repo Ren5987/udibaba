@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, money } from './api';
 import Description from './Description';
-import Gallery from './Gallery';
+import CardImage from './CardImage';
 import { toast, promptBox } from './ui';
 
 const SUPPLIER = { retailer: 'wholesalers', wholesaler: 'manufacturers' };
 
 export default function Market({ user, cart, add }) {
+  const nav = useNavigate();
   const [products, setProducts] = useState(null);
   const [q, setQ] = useState('');
   const [error, setError] = useState('');
@@ -37,6 +38,11 @@ export default function Market({ user, cart, add }) {
     } catch (e) { toast(e.message, 'error'); }
   };
 
+  const open = (e, p) => {
+    if (e.target.closest('a, button, input, textarea, select, video')) return;
+    nav(`/product/${p._id}`);
+  };
+
   return (<>
     <section className="hero">
       <h1>Buy from {supplier}. Pay less per piece.</h1>
@@ -49,9 +55,11 @@ export default function Market({ user, cart, add }) {
       {products?.map((p) => {
         const inCart = cart.some((i) => i._id === p._id);
         return (
-          <article key={p._id}>
-            <Gallery product={p} />
-            <h3>{p.title}</h3>
+          <article key={p._id} className="cursor-pointer self-start" onClick={(e) => open(e, p)}>
+            <CardImage product={p} />
+            <h3 className="m-0 my-2 line-clamp-2 min-h-[3rem] break-words text-lg leading-6">
+              <Link to={`/product/${p._id}`} title={p.title} className="text-inherit no-underline hover:underline">{p.title}</Link>
+            </h3>
             <p className="muted">Sold by {p.retailer?.name} ({p.retailer?.role})</p>
             <Description text={p.description} />
             <dl className="ladder">

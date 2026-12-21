@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
+import { useSearchParams } from 'react-router-dom';
 
 const field = 'box-border w-full rounded-md border border-solid border-slate-300 bg-white px-3 py-2.5 text-sm font-normal text-[#102a43]';
 
 export default function Inquiries({ user, type }) {
   const [list, setList] = useState([]);
-  const [activeId, setActiveId] = useState(null);
+  const [params] = useSearchParams();
+  const [activeId, setActiveId] = useState(params.get('chat'));
   const [pending, setPending] = useState([]);
   const [error, setError] = useState('');
   const latest = useRef(0);

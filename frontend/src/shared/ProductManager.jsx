@@ -28,30 +28,29 @@ const fromProduct = (p) => {
   ];
 };
 
-function MediaPicker({ media, setMedia }) {
+// One picker per kind: <MediaPicker kind="image" /> for photos, <MediaPicker kind="video" /> for videos
+function MediaPicker({ kind, media, setMedia }) {
+  const photo = kind === 'image';
+  const accept = photo ? IMAGE_TYPES : VIDEO_TYPES;
+  const max = photo ? MAX_IMAGES : MAX_VIDEOS;
+  const maxMb = photo ? 5 : 50;
+  const noun = photo ? 'photo' : 'video';
   const input = useRef(null);
   const [over, setOver] = useState(false);
-  const images = media.filter((m) => m.kind === 'image');
-  const videos = media.filter((m) => m.kind === 'video');
+  const mine = media.filter((m) => m.kind === kind);
 
   const addFiles = (fileList) => {
-    let imageCount = images.length;
-    let videoCount = videos.length;
+    let count = mine.length;
     const added = [];
     for (const file of fileList) {
-      if (IMAGE_TYPES.includes(file.type)) {
-        if (file.size > 5 * MB) { toast(`${file.name} is over 5 MB`, 'error'); continue; }
-        if (imageCount >= MAX_IMAGES) { toast(`You can add up to ${MAX_IMAGES} photos`, 'error'); continue; }
-        imageCount++;
-        added.push({ id: `m${uid++}`, kind: 'image', src: URL.createObjectURL(file), file });
-      } else if (VIDEO_TYPES.includes(file.type)) {
-        if (file.size > 50 * MB) { toast(`${file.name} is over 50 MB`, 'error'); continue; }
-        if (videoCount >= MAX_VIDEOS) { toast(`You can add up to ${MAX_VIDEOS} videos`, 'error'); continue; }
-        videoCount++;
-        added.push({ id: `m${uid++}`, kind: 'video', src: URL.createObjectURL(file), file });
-      } else {
-        toast(`${file.name}: use JPG, PNG, WEBP, MP4, WEBM or MOV`, 'error');
+      if (!accept.includes(file.type)) {
+        toast(`${file.name}: use ${photo ? 'JPG, PNG or WEBP photos' : 'MP4, WEBM or MOV videos'} here`, 'error');
+        continue;
       }
+      if (file.size > maxMb * MB) { toast(`${file.name} is over ${maxMb} MB`, 'error'); continue; }
+      if (count >= max) { toast(`You can add up to ${max} ${noun}s`, 'error'); continue; }
+      count++;
+      added.push({ id: `m${uid++}`, kind, src: URL.createObjectURL(file), file });
     }
     if (added.length) setMedia((list) => [...list, ...added]);
   };
@@ -61,11 +60,8 @@ function MediaPicker({ media, setMedia }) {
     setMedia((list) => list.filter((x) => x.id !== m.id));
   };
 
-  const ordered = [...images, ...videos];
-
   return (
     <div className="flex flex-col gap-2">
-      <span className="text-sm font-semibold">Photos and videos</span>
       <div
         role="button"
         tabIndex={0}
@@ -76,35 +72,33 @@ function MediaPicker({ media, setMedia }) {
         onDrop={(e) => { e.preventDefault(); setOver(false); addFiles(Array.from(e.dataTransfer.files)); }}
         className={`box-border flex cursor-pointer flex-col items-center gap-1 rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors ${over ? 'border-violet-600 bg-violet-50' : 'border-slate-300 bg-slate-50 hover:border-violet-400'}`}
       >
-        <span className="text-3xl">📷</span>
-        <strong className="text-sm">Drag and drop, or click to choose</strong>
+        <span className="text-3xl">{photo ? '📷' : '🎬'}</span>
+        <strong className="text-sm">{photo ? 'Add photos' : 'Add videos'}: drag and drop, or click to choose</strong>
         <span className="text-xs text-slate-500">
-          Up to {MAX_IMAGES} photos (5 MB each) and {MAX_VIDEOS} videos (50 MB each)
+          {photo ? 'JPG, PNG or WEBP' : 'MP4, WEBM or MOV'}, up to {max} {noun}s ({maxMb} MB each)
         </span>
-        <span className="text-xs font-semibold text-violet-700">
-          {images.length}/{MAX_IMAGES} photos · {videos.length}/{MAX_VIDEOS} videos
-        </span>
+        <span className="text-xs font-semibold text-violet-700">{mine.length}/{max} {noun}s</span>
       </div>
       <input
         ref={input}
         type="file"
         multiple
-        accept={[...IMAGE_TYPES, ...VIDEO_TYPES].join(',')}
+        accept={accept.join(',')}
         className="hidden"
         onChange={(e) => { addFiles(Array.from(e.target.files)); e.target.value = ''; }}
       />
 
-      {ordered.length > 0 && (
+      {mine.length > 0 && (
         <div className="[display:grid] grid-cols-3 gap-2">
-          {ordered.map((m, i) => (
+          {mine.map((m, i) => (
             <div key={m.id} className="relative aspect-square overflow-hidden rounded-lg border border-solid border-slate-200 bg-slate-100">
-              {m.kind === 'image'
+              {photo
                 ? <img src={m.src} alt="" className="block h-full w-full object-cover" />
                 : <video src={m.src} muted preload="metadata" className="pointer-events-none block h-full w-full object-cover" />}
-              {m.kind === 'video' && (
+              {!photo && (
                 <span className="absolute bottom-1 left-1 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-bold text-white">▶ Video</span>
               )}
-              {m.kind === 'image' && i === 0 && (
+              {photo && i === 0 && (
                 <span className="absolute left-1 top-1 rounded bg-violet-700 px-1.5 py-0.5 text-[10px] font-bold text-white">Cover</span>
               )}
               <button
@@ -249,8 +243,11 @@ export default function ProductManager({ heading: title }) {
           <textarea name="description" defaultValue={editing?.description} className={`${field} min-h-24`} />
         </label>
 
-        <h4 className={section}>Photos and videos</h4>
-        <MediaPicker media={media} setMedia={setMedia} />
+        <h4 className={section}>Photos</h4>
+        <MediaPicker kind="image" media={media} setMedia={setMedia} />
+
+        <h4 className={section}>Videos</h4>
+        <MediaPicker kind="video" media={media} setMedia={setMedia} />
 
         <h4 className={section}>Pricing and stock</h4>
         <div className="[display:grid] grid-cols-2 gap-3">

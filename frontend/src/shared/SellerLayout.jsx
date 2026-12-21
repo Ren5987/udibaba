@@ -8,6 +8,7 @@ import Market from './Market';
 import Purchases from './Purchases';
 import Cart from '../customer/Cart';
 import Success from '../customer/Success';
+import ProductPage from './ProductPage';
 
 export default function SellerLayout({ title, user, logout, products, orders }) {
   const buys = user.role !== 'manufacturer'; // manufacturers have no one to buy from
@@ -32,6 +33,7 @@ export default function SellerLayout({ title, user, logout, products, orders }) 
         <Route path="/cart" element={buys ? <Cart user={user} cart={cart} setCart={setCart} /> : <Navigate to="/" />} />
         <Route path="/success" element={buys ? <Success setCart={setCart} /> : <Navigate to="/" />} />
         <Route path="/orders" element={buys ? <Purchases /> : <Navigate to="/dashboard?tab=Orders" />} />
+        <Route path="/product/:id" element={buys ? <ProductPage user={user} cart={cart} add={add} /> : <Navigate to="/" />} />
         <Route path="*" element={<Navigate to="/" />} />
       </Routes>
     </main>

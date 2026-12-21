@@ -1,11 +1,19 @@
+import { Link, useNavigate } from 'react-router-dom';
 import Description from '../shared/Description';
-import Gallery from '../shared/Gallery';
+import CardImage from '../shared/CardImage';
 import { api, money } from '../shared/api';
 import { toast, promptBox } from '../shared/ui';
 
 export default function ProductCard({ p, user, cart, add, favorites, toggle }) {
+  const nav = useNavigate();
   const inCart = cart.some((i) => i._id === p._id);
   const saved = favorites.some((i) => i._id === p._id);
+
+  // Clicking anywhere on the card opens the product page, except on its own buttons and links
+  const open = (e) => {
+    if (e.target.closest('a, button, input, textarea, select, video')) return;
+    nav(`/product/${p._id}`);
+  };
 
   const inquire = async () => {
     if (!user) return toast('Please sign in to message the seller', 'info');
@@ -24,9 +32,11 @@ export default function ProductCard({ p, user, cart, add, favorites, toggle }) {
   };
 
   return (
-    <article>
-      <Gallery product={p} />
-      <h3>{p.title}</h3>
+    <article className="cursor-pointer self-start" onClick={open}>
+      <CardImage product={p} />
+      <h3 className="m-0 my-2 line-clamp-2 min-h-[3rem] break-words text-lg leading-6">
+        <Link to={`/product/${p._id}`} title={p.title} className="text-inherit no-underline hover:underline">{p.title}</Link>
+      </h3>
       <p className="muted">Sold by {p.retailer?.name}</p>
       <Description text={p.description} />
       <dl className="ladder">

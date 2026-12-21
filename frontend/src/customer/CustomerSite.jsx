@@ -14,6 +14,7 @@ import ProductCard from './ProductCard';
 import Cart from './Cart';
 import Success from './Success';
 import Orders from './Orders';
+import ProductPage from '../shared/ProductPage';
 
 const load = (key) => { try { return JSON.parse(localStorage.getItem(key)) ?? []; } catch { return []; } };
 
@@ -57,6 +58,7 @@ export default function CustomerSite({ user, login, logout, refresh }) {
             {favorites.length ? favorites.map((p) => <ProductCard key={p._id} p={p} {...card} />) : <p>No favorites yet.</p>}
           </div>
         )} />
+        <Route path="/product/:id" element={<ProductPage user={user} cart={cart} add={add} favorites={favorites} toggle={toggle} />} />
         <Route path="*" element={<Navigate to="/" />} />
       </Routes>
     </main>
