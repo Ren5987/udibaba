@@ -354,7 +354,20 @@ function Products() {
 
 function Orders() {
   const [status, setStatus] = useState('');
-  const [orders, , error] = useData(`/admin/orders?${new URLSearchParams({ status })}`);
+  const [orders, reload, error] = useData(`/admin/orders?${new URLSearchParams({ status })}`);
+
+  const remove = async (o) => {
+    const ok = await confirmBox({
+      title: 'Delete this order?',
+      message: `Order #${String(o._id).slice(-6).toUpperCase()}${o.status === 'paid' ? ' is PAID. Deleting it does not refund the buyer.' : ''} It will be removed permanently for the buyer and seller.`,
+      confirmText: 'Delete order',
+      danger: true,
+    });
+    if (!ok) return;
+    try { await api(`/admin/orders/${o._id}`, 'DELETE'); toast('Order deleted'); }
+    catch (e) { toast(e.message, 'error'); }
+    reload();
+  };
 
   return (<>
     <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -370,15 +383,17 @@ function Orders() {
       <div key={o._id} className={`${card} mb-3 p-4`}>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <strong className="text-lg text-[#102a43]">{money(o.total)}</strong>
+            <strong className="text-lg text-[#102a43]">{money(o.total || 0)}</strong>
             <span className="ml-2 text-sm text-slate-500">#{String(o._id).slice(-6).toUpperCase()}</span>
           </div>
           <div className="flex items-center gap-2 text-sm">
             <span className={`${pill} ${o.status === 'paid' ? '!bg-green-100 !text-green-700' : '!bg-amber-100 !text-amber-700'}`}>{o.status === 'paid' ? 'paid' : 'awaiting payment'}</span>
             <span className="text-slate-500">{date(o.createdAt)}</span>
+            <button className={dangerBtn} onClick={() => remove(o)}>Delete</button>
           </div>
         </div>
-        {o.items.map((i) => (
+        {!o.items?.length && <p className="m-0 text-sm text-slate-500">No item details saved for this order.</p>}
+        {(o.items || []).map((i) => (
           <div key={i._id} className="flex justify-between gap-3 border-0 border-t border-solid border-slate-100 py-1.5 text-sm">
             <span>{i.qty} × {i.title} <span className="text-slate-500">at {money(i.price)}</span></span>
             <span className={i.shipped ? 'font-semibold text-green-600' : 'font-semibold text-amber-600'}>{i.shipped ? 'shipped' : 'not shipped'}</span>

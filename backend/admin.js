@@ -165,6 +165,12 @@ router.get('/orders', wrap(async (req, res) => {
   res.json(await Order.find(filter).populate('customer', 'name email role').sort('-createdAt').limit(100).lean());
 }));
 
+router.delete('/orders/:id', wrap(async (req, res) => {
+  const order = await Order.findByIdAndDelete(req.params.id);
+  if (!order) fail(404, 'Order not found');
+  res.json({ ok: true });
+}));
+
 // ---------- Categories added by sellers (the built-in ones live in server.js) ----------
 router.get('/categories', wrap(async (req, res) => {
   const list = await Category.find().sort('key').populate('createdBy', 'name').lean();

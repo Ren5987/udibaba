@@ -279,10 +279,10 @@ app.patch('/api/admin/verifications/:id', adminOnly, async (req, res) => {
 });
 
 // Categories: a built-in list plus anything sellers add
-const allCategories = async () => [
-  ...DEFAULT_CATEGORIES,
-  ...(await Category.find().sort('key').lean()).map((c) => c.name),
-];
+// Categories: all stored in the database
+// Categories: all stored in the database
+const allCategories = async () => (await Category.find().sort('createdAt').lean()).map((c) => c.name);
+
 app.get('/api/categories', async (req, res) => res.json(await allCategories()));
 app.post('/api/categories', auth('retailer'), async (req, res) => {
   const name = String(req.body.name ?? '').trim().replace(/\s+/g, ' ');
@@ -292,6 +292,18 @@ app.post('/api/categories', auth('retailer'), async (req, res) => {
   if ((await allCategories()).some((c) => c.toLowerCase() === key)) fail(409, 'That category already exists');
   const created = await Category.create({ name, key, createdBy: req.user.id });
   res.status(201).json({ name: created.name });
+});
+
+// Sellers can delete their own categories and the built-in ones (which have no creator)
+app.get('/api/my-categories', auth('retailer'), async (req, res) =>
+  res.json((await Category.find({ createdBy: { $in: [req.user.id, null] } }).lean()).map((c) => c.name)));
+
+app.delete('/api/categories/:name', auth('retailer'), async (req, res) => {
+  const c = await Category.findOne({ key: req.params.name.toLowerCase(), createdBy: { $in: [req.user.id, null] } });
+  if (!c) fail(404, 'You cannot delete this category');
+  if (await Product.exists({ category: c.name })) fail(409, 'Products are still using this category');
+  await c.deleteOne();
+  res.json({ ok: true });
 });
 
 // Products
@@ -582,9 +594,23 @@ app.use((err, req, res, next) => {
   uploadedFiles(req).forEach((f) => removeMedia(`/uploads/${f.filename}`)); // a failed save never leaves files behind
   const status = err.status || (err.code === 11000 || ['ValidationError', 'CastError', 'MulterError'].includes(err.name) ? 400 : 500);
   if (status === 500) console.error(err);
-  const duplicate = err.keyPattern?.key ? 'That category already exists' : 'That email is already registered';
+  const dupField = Object.keys(err.keyPattern || {})[0];
+  const duplicate = dupField === 'email' ? 'That email is already registered'
+    : dupField === 'key' ? 'That category already exists'
+    : `Duplicate value in database field "${dupField}"`;
   res.status(status).json({ message: err.code === 11000 ? duplicate : status === 500 && !err.status ? 'Something went wrong' : err.message });
 });
 
 await mongoose.connect(DATABASE);
+
+// Save the built-in categories once, so deleted ones don't come back after a restart
+const settings = mongoose.connection.collection('settings');
+if (!(await settings.findOne({ name: 'categoriesSeeded' }))) {
+  for (const name of DEFAULT_CATEGORIES) {
+    const key = name.toLowerCase();
+    await Category.updateOne({ key }, { $setOnInsert: { name, key } }, { upsert: true });
+  }
+  await settings.insertOne({ name: 'categoriesSeeded' });
+}
+
 app.listen(5000, () => console.log('API running on http://localhost:5000'));

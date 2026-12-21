@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { api, money } from './api';
-import { useCategories, addCategory } from './categories';
-import { toast } from './ui';
+import { useCategories, addCategory, refreshCategories } from './categories';
+import { toast, confirmBox } from './ui';
 import Inquiries from './Inquiries';
 import Purchases from './Purchases';
 import Account from './Account';
@@ -33,6 +33,7 @@ export default function Dashboard({ user, logout, productsPage, ordersPage }) {
   const [error, setError] = useState('');
   const [newCategory, setNewCategory] = useState('');
   const known = useCategories();
+  const [mine, setMine] = useState([]);
 
   const seller = user.role !== 'customer';
   const menu = buildMenu(user.role);
@@ -40,6 +41,10 @@ export default function Dashboard({ user, logout, productsPage, ordersPage }) {
   const tab = names.includes(params.get('tab')) ? params.get('tab') : 'Dashboard';
   const setTab = (t) => setParams(t === 'Dashboard' ? {} : { tab: t });
 
+  useEffect(() => {
+    if (user.role === 'customer' || tab !== 'Categories') return;
+    api('/my-categories').then(setMine).catch((e) => setError(e.message));
+  }, [tab, known]);
   // Refresh numbers whenever the overview or categories tab is opened
   useEffect(() => {
     if (!seller || !['Dashboard', 'Categories'].includes(tab)) return;
@@ -67,6 +72,21 @@ export default function Dashboard({ user, logout, productsPage, ordersPage }) {
       const added = await addCategory(name);
       setNewCategory('');
       toast(`Category "${added}" added`);
+    } catch (err) { toast(err.message, 'error'); }
+  };
+
+    const removeCategory = async (name) => {
+    const ok = await confirmBox({
+      title: 'Delete this category?',
+      message: `"${name}" will be removed from the category list.`,
+      confirmText: 'Delete',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`/categories/${encodeURIComponent(name)}`, 'DELETE');
+      await refreshCategories();
+      toast('Category deleted');
     } catch (err) { toast(err.message, 'error'); }
   };
 
@@ -219,7 +239,15 @@ export default function Dashboard({ user, logout, productsPage, ordersPage }) {
             const n = byCategory[name] || 0;
             return (
               <div key={name} className={`${rowBox} flex-col items-stretch bg-white ${n ? '' : 'opacity-70'}`}>
-                <div className="flex justify-between gap-3"><span className="font-semibold">{name}</span><span>{n} product(s)</span></div>
+                <div className="flex justify-between gap-3">
+                  <span className="font-semibold">{name}</span>
+                  <span className="flex items-center gap-3">
+                    {n} product(s)
+                    {mine.includes(name) && (
+                      <button type="button" className={linkBtn} onClick={() => removeCategory(name)}>Delete</button>
+                    )}
+                  </span>
+                </div>
                 <div className="h-2 overflow-hidden rounded-full bg-violet-100">
                   <i className="block h-full rounded-full bg-gradient-to-r from-violet-600 to-violet-400" style={{ width: `${products.length ? (n / products.length) * 100 : 0}%` }} />
                 </div>
