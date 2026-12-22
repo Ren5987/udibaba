@@ -143,6 +143,47 @@ function FileField({ label, required, file, current, onPick }) {
   );
 }
 
+function MyDocuments({ documents = [], role }) {
+  const labels = {
+    ...Object.fromEntries(COMMON.map(([key, label]) => [key, label])),
+    categoryPrimary: TYPES[role]?.primary,
+    categorySecondary: TYPES[role]?.secondary,
+  };
+
+  const view = async (d) => {
+    const tab = window.open('', '_blank');
+    try {
+      const res = await fetch(`http://localhost:5000/api/verification/documents/${d.key}`, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+      });
+      if (!res.ok) throw new Error('Could not open this document');
+      const name = (d.originalName || '').toLowerCase();
+      const type = name.endsWith('.pdf') ? 'application/pdf' : name.endsWith('.png') ? 'image/png' : 'image/jpeg';
+      tab.location = URL.createObjectURL(new Blob([await res.arrayBuffer()], { type }));
+    } catch (e) {
+      tab?.close();
+      toast(e.message, 'error');
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="m-0 text-base font-bold">Your submitted documents</h3>
+      {documents.map((d) => (
+        <div key={d.key} className="flex items-center justify-between gap-3 rounded-lg border border-solid border-[#cbd5df] bg-[#fafbfc] px-3.5 py-2.5">
+          <div className="min-w-0">
+            <div className="text-sm font-bold">📄 {labels[d.key] || d.key}</div>
+            <div className="break-words text-xs opacity-60">{d.originalName}</div>
+          </div>
+          <button type="button" onClick={() => view(d)} className="flex-none cursor-pointer rounded-full border border-solid border-[#e85d04] bg-white px-4 py-1.5 text-sm font-bold text-[#e85d04]">
+            View
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function Verify({ refresh }) {
   const me = useMemo(() => { try { return JSON.parse(localStorage.getItem('user')); } catch { return null; } }, []);
   const [v, setV] = useState(null);
@@ -235,7 +276,7 @@ export default function Verify({ refresh }) {
     try {
       await api('/verification', 'POST', data);
       sync(await api('/verification'));
-      toast(pending ? 'Application updated. You can keep editing until the timer ends.' : 'Application submitted. We will review it shortly.');
+      toast('Application submitted. We will review it shortly.');
       setFiles({});
       setAgree(false);
       setStep(0);
@@ -249,17 +290,18 @@ export default function Verify({ refresh }) {
 
   if (!v) return <p>{error || 'Loading…'}</p>;
 
-  // Waiting for the admin
-  if (pending && !editing) {
+  // Waiting for the admin: view only
+  if (pending) {
     return (
       <div className="mx-auto max-w-[820px]">
         <div className={card}>
-          <h2 className={heading}>Application under review</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className={heading}>Application under review</h2>
+            <span className="rounded-full bg-orange-100 px-3 py-1.5 text-xs font-bold text-orange-700">⏳ Pending</span>
+          </div>
           <p className="m-0">
             We received your documents for <b>{v.businessName}</b> ({v.role}). An admin is checking them. This page updates by itself once you are approved, and your account switches to a seller account.
           </p>
-
-          <EditWindow until={v.editUntil} offset={offset} onEdit={() => { go(0); setEditing(true); }} />
 
           <Details rows={[
             ['Seller type', <span className="capitalize">{v.role}</span>],
@@ -269,8 +311,8 @@ export default function Verify({ refresh }) {
             ['Address', `${v.address}, ${v.city}`],
             ['Contact', `${v.phone}${v.businessEmail ? `, ${v.businessEmail}` : ''}`],
             ['Documents', `${v.documents?.length || 0} uploaded`],
-            v.revisions > 0 && ['Edits so far', v.revisions],
           ]} />
+          <MyDocuments documents={v.documents} role={v.role} />
         </div>
       </div>
     );
@@ -319,13 +361,36 @@ export default function Verify({ refresh }) {
 
       <div className={card}>
         {v.status === 'rejected' && (
-          <p className="m-0 text-[#b42318]">Your last application was rejected{v.note ? `: ${v.note}` : '.'} Please correct it and submit again.</p>
+          <div role="alert" className="flex gap-3 rounded-xl border border-solid border-red-200 bg-red-50 p-4">
+            <span className="flex size-10 flex-none items-center justify-center rounded-full bg-red-100 text-xl">❌</span>
+            <div className="min-w-0 flex-1">
+              <h3 className="m-0 text-base font-bold text-red-800">Your application was rejected</h3>
+              {v.note && (
+                <p className="m-0 mt-2 break-words rounded-lg border border-solid border-red-100 bg-white px-3 py-2 text-sm text-[#102a43]">
+                  <span className="block text-xs font-bold uppercase tracking-wide text-slate-500">Reason from admin</span>
+                  {v.note}
+                </p>
+              )}
+              <p className="m-0 mt-2 text-sm text-red-700">Please correct it and submit again.</p>
+            </div>
+          </div>
         )}
 
         {step === 0 && (<>
           <h2 className={heading}>1. Your account</h2>
-          <p className="m-0">You are signed in as <b>{me?.name}</b> ({me?.email}). Your seller application will be linked to this account, and you will keep using it as a customer until you are approved.</p>
-          {pending && <p className="m-0">Your earlier answers and documents are already filled in. Change only what you need, then submit again on the last step.</p>}
+          <div className="flex items-center gap-4 rounded-xl border border-solid border-slate-200 bg-slate-50 p-4">
+            <span className="flex size-12 flex-none items-center justify-center rounded-full bg-orange-100 text-lg font-extrabold uppercase text-[#e85d04]">
+              {me?.name?.[0] || '?'}
+            </span>
+            <div className="min-w-0">
+              <strong className="block break-words text-base">{me?.name}</strong>
+              <span className="block break-all text-sm text-slate-500">{me?.email}</span>
+            </div>
+          </div>
+          <p className="m-0 text-sm leading-relaxed text-slate-600">
+            Your seller application will be linked to this account. You can keep using it as a customer until you are approved.
+          </p>
+          {pending && <p className="m-0 text-sm text-slate-600">Your earlier answers and documents are already filled in.</p>}
         </>)}
 
         {step === 1 && (<>

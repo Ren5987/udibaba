@@ -2,9 +2,11 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from './api';
 import Social from './Social';
+import ForgotPassword from './ForgotPassword';
 
 export default function Login({ login }) {
   const [error, setError] = useState('');
+  const [forgot, setForgot] = useState(false);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -13,6 +15,7 @@ export default function Login({ login }) {
     catch (err) { setError(err.message); }
   };
 
+  if (forgot) return <ForgotPassword login={login} onBack={() => setForgot(false)} />;
   return (
     <div className="shopauth">
       <div className="card">
@@ -24,6 +27,9 @@ export default function Login({ login }) {
           <label>Password
             <input name="password" type="password" autoComplete="current-password" required />
           </label>
+            <button type="button" onClick={() => setForgot(true)} className="cursor-pointer self-end border-0 bg-transparent p-0 text-sm font-semibold text-orange-600 hover:underline">
+            Forgot password?
+          </button>
           {error && <p className="error" role="alert">{error}</p>}
           <button className="go">Sign in</button>
         </form>

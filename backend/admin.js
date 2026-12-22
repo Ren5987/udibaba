@@ -101,6 +101,11 @@ const person = (u, selfId) => ({
   isSelf: String(u._id) === selfId,
 });
 
+const grantAdmin = (u) => User.updateOne({ _id: u._id },
+  { $set: { admin: 1, role: 'admin', previousRole: u.role === 'admin' ? u.previousRole : u.role } });
+const revokeAdmin = (u) => User.updateOne({ _id: u._id },
+  { $set: { admin: 0, role: u.previousRole || 'customer' }, $unset: { previousRole: 1 } });
+
 router.get('/team', wrap(async (req, res) => {
   const admins = await User.find({ admin: 1 }).select('-password').sort('_id').lean();
   res.json(admins.map((u) => person(u, req.admin.id)));
@@ -121,7 +126,7 @@ router.post('/team', wrap(async (req, res) => {
   const user = await User.findById(String(req.body.userId));
   if (!user) fail(404, 'User not found');
   if (user.admin === 1) fail(409, 'This person is already an admin');
-  await User.updateOne({ _id: user._id }, { $set: { admin: 1 } });
+  await grantAdmin(user);
   res.json({ ok: true });
 }));
 
@@ -130,8 +135,8 @@ router.post('/team/transfer', wrap(async (req, res) => {
   const user = await User.findById(String(req.body.userId));
   if (!user) fail(404, 'User not found');
   if (user.id === req.admin.id) fail(400, 'Choose someone other than yourself');
-  await User.updateOne({ _id: user._id }, { $set: { admin: 1 } });
-  await User.updateOne({ _id: req.admin._id }, { $set: { admin: 0 } });
+  await grantAdmin(user);
+  await revokeAdmin(req.admin);
   res.json({ ok: true });
 }));
 
@@ -141,7 +146,7 @@ router.delete('/team/:id', wrap(async (req, res) => {
   const user = await User.findById(req.params.id);
   if (!user || user.admin !== 1) fail(404, 'This person is not an admin');
   if ((await User.countDocuments({ admin: 1 })) < 2) fail(400, 'There must always be at least one admin');
-  await User.updateOne({ _id: user._id }, { $set: { admin: 0 } });
+  await revokeAdmin(user);
   res.json({ ok: true });
 }));
 

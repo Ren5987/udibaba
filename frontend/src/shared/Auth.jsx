@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { GoogleLogin } from '@react-oauth/google';
 import { FaFacebook } from 'react-icons/fa';
 import { api } from './api';
+import VerifyEmail from './VerifyEmail';
+import { passwordRules, PasswordChecklist } from './passwordRules';
 
 const roles = ['customer', 'retailer', 'manufacturer', 'wholesaler'];
 
@@ -11,6 +13,8 @@ export default function Auth({ login }) {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState('');
   const [error, setError] = useState('');
+  const [password, setPassword] = useState('');
+  const [pending, setPending] = useState(null);
 
   useEffect(() => {
     window.fbAsyncInit = () =>
@@ -60,6 +64,18 @@ export default function Auth({ login }) {
     run(async () => login(await api(path, 'POST', { email, ...extra, ...fields })));
   };
 
+    const signup = (e) => {
+    e.preventDefault();
+    const details = { email, ...Object.fromEntries(new FormData(e.target)) };
+    run(async () => {
+      await api('/register', 'POST', details);
+      setPending(details);
+      go('code');
+    });
+  };
+
+  if (step === 'code') return <VerifyEmail details={pending} login={login} onBack={() => go('details')} />;
+
   const message = error && <p className="error" role="alert">{error}</p>;
 
   if (step === 'role') return (
@@ -92,9 +108,11 @@ export default function Auth({ login }) {
     <div className="signin">
       <h1>Create {role} account</h1>
       <p>{email}</p>
-      <form onSubmit={submit('/register', { role })}>
+        <form onSubmit={signup}>
         <input name="name" placeholder="Name or business name" required />
-        <input name="password" type="password" placeholder="Password" minLength="8" required />
+          <input name="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)}
+          {...passwordRules} placeholder="Create a strong password" autoComplete="new-password" required />
+        <PasswordChecklist password={password} />
         <button className="go">Create account</button>
       </form>
       <button className="link" onClick={() => go('role')}>Back</button>

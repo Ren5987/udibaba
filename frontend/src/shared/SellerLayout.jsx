@@ -27,8 +27,8 @@ export default function SellerLayout({ title, user, logout, products, orders }) 
     </Header>
     <main>
       <Routes>
-        {/* Home: retailers see wholesaler products, wholesalers see manufacturer products, manufacturers see their own */}
-        <Route path="/" element={buys ? <Market user={user} cart={cart} add={add} /> : products} />
+        {/* Home: retailers see wholesaler products, wholesalers see manufacturer products, manufacturers go to their dashboard */}
+        <Route path="/" element={buys ? <Market user={user} cart={cart} add={add} /> : <Navigate to="/dashboard" replace />} />
         <Route path="/dashboard" element={<Dashboard user={user} logout={signOut} productsPage={products} ordersPage={orders} />} />
         <Route path="/cart" element={buys ? <Cart user={user} cart={cart} setCart={setCart} /> : <Navigate to="/" />} />
         <Route path="/success" element={buys ? <Success setCart={setCart} /> : <Navigate to="/" />} />

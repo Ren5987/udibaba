@@ -2,16 +2,26 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from './api';
 import Social from './Social';
+import VerifyEmail from './VerifyEmail';
+import { passwordRules, PasswordChecklist } from './passwordRules';
 
 export default function Register({ login }) {
   const [error, setError] = useState('');
+  const [password, setPassword] = useState('');
+
+  const [pending, setPending] = useState(null);
 
   const submit = async (e) => {
     e.preventDefault();
     setError('');
-    try { login(await api('/register', 'POST', Object.fromEntries(new FormData(e.target)))); }
-    catch (err) { setError(err.message); }
+    const details = Object.fromEntries(new FormData(e.target));
+    try {
+      await api('/register', 'POST', details);
+      setPending(details);
+    } catch (err) { setError(err.message); }
   };
+
+  if (pending) return <VerifyEmail details={pending} login={login} onBack={() => setPending(null)} />;
 
   return (
     <div className="regbox">
@@ -28,9 +38,11 @@ export default function Register({ login }) {
         <h1>Create account</h1>
         <label>Your name<input name="name" required /></label>
         <label>Email<input name="email" type="email" required /></label>
-        <label>Password
-          <input name="password" type="password" minLength="8" placeholder="At least 8 characters" required />
+          <label>Password
+          <input name="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)}
+          {...passwordRules} placeholder="Create a strong password" autoComplete="new-password" required />
         </label>
+        <PasswordChecklist password={password} />
         {error && <p className="error" role="alert">{error}</p>}
         <button className="go">Create account</button>
         <p>Already have an account? <Link to="/login">Sign in</Link></p>

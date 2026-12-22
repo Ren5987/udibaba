@@ -14,4 +14,5 @@ export async function api(path, method = 'GET', body) {
   return data;
 }
 
-export const money = (n) => `$${Number(n).toFixed(2)}`;
+export const money = (n) =>
+  `Rs. ${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

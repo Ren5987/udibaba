@@ -235,25 +235,49 @@ export default function Dashboard({ user, logout, productsPage, ordersPage }) {
           <p className="m-0 mb-3 text-sm opacity-60">
             All categories are shared across the marketplace. The bars show how many of your own products use each one.
           </p>
-          {allCategories.map((name) => {
-            const n = byCategory[name] || 0;
-            return (
-              <div key={name} className={`${rowBox} flex-col items-stretch bg-white ${n ? '' : 'opacity-70'}`}>
-                <div className="flex justify-between gap-3">
-                  <span className="font-semibold">{name}</span>
-                  <span className="flex items-center gap-3">
-                    {n} product(s)
-                    {mine.includes(name) && (
-                      <button type="button" className={linkBtn} onClick={() => removeCategory(name)}>Delete</button>
-                    )}
-                  </span>
+                      <div className="[display:grid] grid-cols-2 items-start gap-5 max-[800px]:grid-cols-1">
+            {[
+              ['Your categories', allCategories.filter((c) => mine.includes(c))],
+              ['Other categories', allCategories.filter((c) => !mine.includes(c))],
+            ].map(([title, list]) => (
+              <section key={title} className={`${card} min-w-0 p-4`}>
+                <div className="mb-3 flex items-center justify-between border-0 border-b border-solid border-violet-100 pb-3">
+                  <h3 className="m-0 text-lg font-bold text-[#1e1b4b]">{title}</h3>
+                  <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-xs font-bold text-violet-700">{list.length}</span>
                 </div>
-                <div className="h-2 overflow-hidden rounded-full bg-violet-100">
-                  <i className="block h-full rounded-full bg-gradient-to-r from-violet-600 to-violet-400" style={{ width: `${products.length ? (n / products.length) * 100 : 0}%` }} />
+                {!list.length && (
+                  <p className="m-0 rounded-xl border border-dashed border-violet-200 bg-violet-50 px-3 py-6 text-center text-sm text-slate-500">
+                    No categories here yet.
+                  </p>
+                )}
+                <div className="flex flex-col gap-2.5">
+                  {list.map((name) => {
+                    const n = byCategory[name] || 0;
+                    return (
+                      <div key={name} className="box-border rounded-xl border border-solid border-[#e3e0f5] bg-[#faf9ff] px-4 py-3 transition hover:-translate-y-0.5 hover:border-violet-400 hover:bg-white hover:shadow-[0_6px_16px_#6d28d91f]">
+                        <div className="mb-2.5 flex items-center justify-between gap-3">
+                          <span className="min-w-0 break-words font-semibold capitalize text-[#102a43]">{name}</span>
+                          <span className="flex flex-none items-center gap-2">
+                            <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${n ? 'bg-violet-700 text-white' : 'bg-slate-100 text-slate-500'}`}>
+                              {n} product(s)
+                            </span>
+                            {mine.includes(name) && (
+                              <button type="button" onClick={() => removeCategory(name)} className="cursor-pointer rounded-md border border-solid border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-600 hover:bg-red-600 hover:text-white">
+                                Delete
+                              </button>
+                            )}
+                          </span>
+                        </div>
+                        <div className="h-1.5 overflow-hidden rounded-full bg-violet-100">
+                          <i className="block h-full rounded-full bg-gradient-to-r from-violet-600 to-violet-400" style={{ width: `${products.length ? (n / products.length) * 100 : 0}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              </div>
-            );
-          })}
+              </section>
+            ))}
+          </div>
         </>)}
 
         {tab === 'Orders' && ordersPage}

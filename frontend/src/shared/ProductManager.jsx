@@ -12,11 +12,11 @@ const MAX_VIDEOS = 2;
 const MB = 1024 * 1024;
 
 const heading = 'm-0 mb-4 text-[2rem] font-bold text-violet-700';
-const labelCls = 'flex flex-col gap-1 text-sm font-semibold';
-const field = 'box-border w-full rounded-md border border-solid border-slate-300 bg-white px-3 py-2.5 text-sm font-normal text-[#102a43]';
-const primaryBtn = 'w-full cursor-pointer rounded-md border-0 bg-violet-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-60';
-const ghostBtn = 'cursor-pointer rounded-md border border-solid border-slate-300 bg-white px-3.5 py-2 text-sm text-[#102a43] hover:bg-slate-50';
-const section = 'm-0 mt-1 border-0 border-b border-solid border-[#f1effa] pb-1.5 text-xs font-bold uppercase tracking-wide text-slate-500';
+const labelCls = 'flex min-w-0 flex-col gap-1.5 text-sm font-semibold text-[#1e1b4b]';
+const field = 'box-border w-full rounded-lg border border-solid border-slate-300 bg-white px-3 py-2.5 text-sm font-normal text-[#102a43] outline-none transition focus:border-violet-600 focus:shadow-[0_0_0_3px_#7c3aed26]';
+const primaryBtn = 'w-full cursor-pointer rounded-lg border-0 bg-gradient-to-r from-violet-700 to-violet-500 px-4 py-3 text-sm font-bold text-white shadow-[0_6px_16px_#6d28d933] transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-60';
+const ghostBtn = 'cursor-pointer rounded-lg border border-solid border-slate-300 bg-white px-3.5 py-2 text-sm text-[#102a43] transition hover:border-violet-400 hover:bg-violet-50';
+const section = 'm-0 mt-2 border-0 border-b border-solid border-violet-100 pb-2 text-xs font-bold uppercase tracking-wider text-violet-700';
 
 let uid = 0;
 const releaseAll = (list) => list.forEach((m) => m.file && URL.revokeObjectURL(m.src));
@@ -215,16 +215,16 @@ export default function ProductManager({ heading: title }) {
     </label>
   );
 
-  return (<>
+   return (<>
     <h2 className={heading}>{title}</h2>
-    <div className="[display:grid] grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,460px)_minmax(0,1fr)]">
+    <div className="[display:grid] grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
       <form
         id="add-product"
         key={editing?._id || 'new'}
         onSubmit={save}
-        className="box-border flex flex-col gap-3.5 rounded-xl border border-solid border-[#e3e0f5] bg-white p-5 shadow-[0_4px_14px_#6d28d914]"
+        className="box-border flex min-w-0 flex-col gap-4 rounded-2xl border border-solid border-[#e3e0f5] bg-white p-6 shadow-[0_4px_14px_#6d28d914]"
       >
-        <h3 className="m-0 text-lg font-bold">{editing ? 'Edit product' : 'Add product'}</h3>
+        <h3 className="m-0 text-xl font-bold text-[#1e1b4b]">{editing ? 'Edit product' : 'Add product'}</h3>
 
         <h4 className={section}>Basic information</h4>
         <label className={labelCls}>Title
@@ -236,21 +236,21 @@ export default function ProductManager({ heading: title }) {
             <select value={category || cats[0]} onChange={(e) => setCategory(e.target.value)} className={`${field} min-w-0 flex-1`}>
               {options.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
-            <button type="button" onClick={newCategory} className={`${ghostBtn} flex-none whitespace-nowrap font-semibold text-violet-700`}>+ New</button>
+            <button type="button" onClick={newCategory} className="flex-none cursor-pointer whitespace-nowrap rounded-lg border border-solid border-violet-200 bg-violet-50 px-4 text-sm font-semibold text-violet-700 hover:bg-violet-100">+ New</button>
           </div>
         </div>
         <label className={labelCls}>Description
-          <textarea name="description" defaultValue={editing?.description} className={`${field} min-h-24`} />
+          <textarea name="description" defaultValue={editing?.description} className={`${field} min-h-28 resize-y`} />
         </label>
 
-        <h4 className={section}>Photos</h4>
-        <MediaPicker kind="image" media={media} setMedia={setMedia} />
-
-        <h4 className={section}>Videos</h4>
-        <MediaPicker kind="video" media={media} setMedia={setMedia} />
+        <h4 className={section}>Photos and videos</h4>
+        <div className="[display:grid] grid-cols-1 items-start gap-3 sm:grid-cols-2">
+          <MediaPicker kind="image" media={media} setMedia={setMedia} />
+          <MediaPicker kind="video" media={media} setMedia={setMedia} />
+        </div>
 
         <h4 className={section}>Pricing and stock</h4>
-        <div className="[display:grid] grid-cols-2 gap-3">
+        <div className="[display:grid] grid-cols-1 gap-3 sm:grid-cols-2">
           {numberField('price', 'Price per piece (USD)', '0.01')}
           {numberField('moq', 'Minimum order')}
           {numberField('bulkQty', 'Bulk quantity')}
@@ -265,29 +265,37 @@ export default function ProductManager({ heading: title }) {
         {editing && <button type="button" className={`${ghostBtn} w-full`} onClick={() => reset(null)}>Cancel</button>}
       </form>
 
-      <div className="box-border rounded-xl border border-solid border-[#e3e0f5] bg-white p-4 shadow-[0_4px_14px_#6d28d914] lg:sticky lg:top-4 lg:max-h-[calc(100vh-32px)] lg:overflow-y-auto">
-        <h3 className="m-0 mb-3 text-lg font-bold">Your products ({list.length})</h3>
-        {!list.length && <p className="m-0 opacity-60">No products yet. Add your first one on the left.</p>}
-        {list.map((p) => {
-          const { images, videos } = mediaOf(p);
-          return (
-            <div
-              key={p._id}
-              className={`mb-2 box-border flex items-center gap-3 rounded-lg border border-solid p-2 ${editing?._id === p._id ? 'border-violet-700 bg-violet-50' : 'border-[#e3e0f5] bg-white'}`}
-            >
-              {images[0]
-                ? <img className="size-14 flex-none rounded-md object-cover" src={images[0]} alt={p.title} />
-                : <div className="flex size-14 flex-none items-center justify-center rounded-md bg-slate-100 text-xl">📦</div>}
-              <div className="min-w-0 flex-1">
-                <div className="break-words text-sm font-bold">{p.title}</div>
-                <div className="text-xs text-slate-500">{p.category} · {p.stock} in stock · {money(p.price)}</div>
-                <div className="text-xs text-slate-500">🖼 {images.length} · 🎬 {videos.length}</div>
+      <div className="box-border min-w-0 rounded-2xl border border-solid border-[#e3e0f5] bg-white p-5 shadow-[0_4px_14px_#6d28d914] lg:sticky lg:top-4 lg:max-h-[calc(100vh-32px)] lg:overflow-y-auto">
+        <div className="mb-4 flex items-center justify-between">
+          <h3 className="m-0 text-xl font-bold text-[#1e1b4b]">Your products</h3>
+          <span className="rounded-full bg-violet-100 px-3 py-1 text-xs font-bold text-violet-700">{list.length}</span>
+        </div>
+        {!list.length && <p className="m-0 rounded-xl border border-dashed border-violet-200 bg-violet-50 px-3 py-8 text-center text-sm text-slate-500">No products yet. Add your first one using the form.</p>}
+        <div className="flex flex-col gap-3">
+          {list.map((p) => {
+            const { images, videos } = mediaOf(p);
+            return (
+              <div
+                key={p._id}
+                className={`box-border flex flex-wrap items-center gap-3 rounded-xl border border-solid p-3 transition hover:border-violet-400 hover:shadow-[0_6px_16px_#6d28d91f] ${editing?._id === p._id ? 'border-violet-700 bg-violet-50' : 'border-[#e3e0f5] bg-[#faf9ff]'}`}
+              >
+                {images[0]
+                  ? <img className="size-16 flex-none rounded-lg object-cover" src={images[0]} alt={p.title} />
+                  : <div className="flex size-16 flex-none items-center justify-center rounded-lg bg-slate-100 text-2xl">📦</div>}
+                <div className="min-w-[140px] flex-1">
+                  <div className="break-words text-base font-bold text-[#102a43]">{p.title}</div>
+                  <div className="text-sm font-bold text-violet-700">{money(p.price)}</div>
+                  <div className="text-xs text-slate-500">{p.category} · {p.stock} in stock</div>
+                  <div className="text-xs text-slate-500">🖼 {images.length} · 🎬 {videos.length}</div>
+                </div>
+                <div className="flex gap-2">
+                  <button type="button" className={ghostBtn} onClick={() => edit(p)}>Edit</button>
+                  <button type="button" className="cursor-pointer rounded-lg border border-solid border-red-200 bg-red-50 px-3.5 py-2 text-sm font-semibold text-red-600 hover:bg-red-600 hover:text-white" onClick={() => remove(p)}>Delete</button>
+                </div>
               </div>
-              <button className={ghostBtn} onClick={() => edit(p)}>Edit</button>
-              <button className={`${ghostBtn} text-red-600`} onClick={() => remove(p)}>Delete</button>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
     </div>
   </>);

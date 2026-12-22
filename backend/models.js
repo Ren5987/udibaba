@@ -7,7 +7,8 @@ export const User = model('User', new Schema({
   name: { type: String, required: true },
   email: { type: String, required: true, unique: true, lowercase: true },
   password: String, // empty for Google/Facebook accounts
-  role: { type: String, enum: ['customer', 'retailer', 'manufacturer', 'wholesaler'], default: 'customer' },
+  role: { type: String, enum: ['customer', 'retailer', 'manufacturer', 'wholesaler', 'admin'], default: 'customer' },
+  previousRole: String, // the role to restore when admin access is removed
   admin: { type: Number, enum: [0, 1], default: 0 }, // 1 = admin, 0 = everyone else
 }));
 
@@ -79,3 +80,21 @@ export const Review = model('Review', new Schema({
   rating: { type: Number, required: true, min: 1, max: 5 },
   text: { type: String, trim: true, maxlength: 1000, default: '' },
 }, { timestamps: true }));
+
+export const PendingUser = model('PendingUser', new Schema({
+  name: String,
+  email: { type: String, required: true, unique: true },
+  password: String, // already hashed
+  codeHash: String,
+  attempts: { type: Number, default: 0 },
+  sentAt: Date,
+  expiresAt: { type: Date, expires: 0 }, // MongoDB deletes it after this time
+}));
+
+export const PasswordReset = model('PasswordReset', new Schema({
+  email: { type: String, required: true, unique: true },
+  codeHash: String,
+  attempts: { type: Number, default: 0 },
+  sentAt: Date,
+  expiresAt: { type: Date, expires: 0 },
+}));

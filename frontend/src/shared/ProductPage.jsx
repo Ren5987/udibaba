@@ -13,8 +13,8 @@ function Price({ value }) {
   const [whole, cents] = Number(value).toFixed(2).split('.');
   return (
     <span className="font-extrabold">
-      <span className="text-lg">$</span>
-      <span className="text-3xl">{Number(whole).toLocaleString()}</span>
+      <span className="mr-1 text-lg">Rs.</span>
+      <span className="text-3xl">{Number(whole).toLocaleString('en-IN')}</span>
       <span className="text-base">.{cents}</span>
     </span>
   );

@@ -1,3 +1,7 @@
+import { useState } from 'react';
+import ChangePassword from './ChangePassword';
+import DeleteAccount from './DeleteAccount';
+
 const ROLES = {
   customer: { buy: 'Retailers', sell: null },
   retailer: { buy: 'Wholesalers', sell: 'Customers' },
@@ -5,69 +9,89 @@ const ROLES = {
   manufacturer: { buy: null, sell: 'Wholesalers' },
 };
 
+const MENU = [
+  ['details', '👤', 'Account details'],
+  ['trade', '🔁', 'How you trade'],
+  ['password', '🔒', 'Change password'],
+  ['delete', '⚠️', 'Delete account'],
+];
+
 const card = 'box-border overflow-hidden rounded-2xl border border-solid border-[#e3e0f5] bg-white shadow-[0_4px_14px_#6d28d914]';
-const cardTitle = 'm-0 box-border border-b border-solid border-[#eee] px-6 py-4 text-[1.05rem] font-bold';
-const line = 'box-border flex flex-col gap-0.5 border-b border-solid border-[#f1effa] px-6 py-3.5 last:border-b-0 sm:flex-row sm:gap-3';
-const label = 'm-0 text-sm font-bold opacity-55 sm:w-[200px] sm:flex-none';
-const value = 'm-0 min-w-0 flex-1 break-words';
+const cardTitle = 'm-0 border-0 border-b border-solid border-[#f1effa] px-6 py-4 text-lg font-bold text-[#1e1b4b]';
+const line = 'box-border flex flex-col gap-1 border-0 border-b border-solid border-[#f1effa] px-6 py-4 last:border-b-0 sm:flex-row sm:gap-4';
+const label = 'm-0 text-sm font-semibold text-slate-500 sm:w-48 sm:flex-none';
+const value = 'm-0 min-w-0 flex-1 break-words font-medium text-[#102a43]';
+const badge = 'rounded-full px-3 py-1.5 text-xs font-bold';
 
 export default function Account({ user }) {
+  const [tab, setTab] = useState('details');
   const initials = user.name.split(' ').filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
   const chain = ROLES[user.role] || {};
   const seller = user.role !== 'customer';
 
+  const rows = tab === 'trade'
+    ? [['You buy from', chain.buy], ['You sell to', chain.sell]]
+    : [
+      ['Full name', user.name],
+      ['Email address', user.email],
+      ['Account type', <span className="capitalize">{user.role}</span>],
+      ['Verification', seller && '✓ Approved by the Udibaba admin'],
+      ['Account ID', String(user.id).slice(-8).toUpperCase()],
+    ];
+
   return (
-    <div className="flex max-w-[860px] flex-col gap-4">
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
       <div className={card}>
-        <div className="h-24 bg-gradient-to-r from-violet-700 via-violet-500 to-pink-500" />
-        <div className="-mt-11 box-border flex flex-wrap items-end gap-[18px] px-6 pb-5">
-          <div
-            aria-hidden="true"
-            className="box-border flex h-22 w-22 flex-none items-center justify-center rounded-full border-4 border-solid border-white bg-violet-100 text-[2rem] font-extrabold leading-none text-violet-700 shadow-[0_4px_12px_#6d28d933]"
-          >
+        <div className="h-28 bg-gradient-to-r from-violet-700 via-violet-500 to-pink-500" />
+        <div className="flex flex-wrap items-center gap-4 px-6 py-5">
+          <div aria-hidden="true" className="-mt-16 flex size-24 flex-none items-center justify-center rounded-full border-4 border-solid border-white bg-violet-100 text-3xl font-extrabold text-violet-700 shadow-lg">
             {initials}
           </div>
-          <div className="min-w-[200px] flex-1 pt-2 sm:pt-12">
-            <h2 className="m-0 mb-0.5 break-words text-2xl font-bold">{user.name}</h2>
-            <p className="m-0 break-words opacity-65">{user.email}</p>
+          <div className="min-w-[200px] flex-1">
+            <h2 className="m-0 break-words text-2xl font-bold text-[#102a43]">{user.name}</h2>
+            <p className="m-0 break-words text-sm text-slate-500">{user.email}</p>
           </div>
-          <div className="flex flex-wrap gap-2 pt-2 sm:pt-12">
-            <span className="rounded-full bg-violet-50 px-3 py-1.5 text-[13px] font-bold capitalize text-violet-700">
-              {user.role}
-            </span>
-            {user.isAdmin && (
-              <span className="rounded-full bg-amber-100 px-3 py-1.5 text-[13px] font-bold text-amber-700">
-                Admin
-              </span>
-            )}
+          <div className="flex flex-wrap gap-2">
+            <span className={`${badge} bg-violet-50 capitalize text-violet-700`}>{user.role}</span>
+            {seller && <span className={`${badge} bg-green-100 text-green-700`}>✓ Verified</span>}
+            {user.isAdmin && <span className={`${badge} bg-amber-100 text-amber-700`}>Admin</span>}
           </div>
         </div>
       </div>
 
-      <div className={card}>
-        <h3 className={cardTitle}>Account details</h3>
-        <dl className="m-0">
-          <div className={line}><dt className={label}>Full name</dt><dd className={value}>{user.name}</dd></div>
-          <div className={line}><dt className={label}>Email address</dt><dd className={value}>{user.email}</dd></div>
-          <div className={line}>
-            <dt className={label}>Account type</dt>
-            <dd className={`${value} capitalize`}>
-              {user.role}
-              <small className="mt-0.5 block normal-case opacity-60">
-                {seller ? 'Verified seller account' : 'Buyer account'}
-              </small>
-            </dd>
-          </div>
-          <div className={line}><dt className={label}>Account ID</dt><dd className={value}>{String(user.id).slice(-8).toUpperCase()}</dd></div>
-        </dl>
-      </div>
+      <div className="[display:grid] grid-cols-1 items-start gap-5 md:grid-cols-[230px_minmax(0,1fr)]">
+        <nav className={`${card} flex flex-col gap-1 p-3`}>
+          {MENU.map(([id, icon, text]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`flex w-full cursor-pointer items-center gap-3 rounded-xl border-0 px-4 py-3 text-left text-sm font-semibold transition-colors ${tab === id
+                ? (id === 'delete' ? 'bg-red-600 text-white' : 'bg-violet-700 text-white')
+                : `bg-transparent ${id === 'delete' ? 'text-red-600 hover:bg-red-50' : 'text-slate-700 hover:bg-violet-50'}`}`}
+            >
+              <span>{icon}</span>{text}
+            </button>
+          ))}
+        </nav>
 
-      <div className={card}>
-        <h3 className={cardTitle}>How you trade</h3>
-        <dl className="m-0">
-          {chain.buy && <div className={line}><dt className={label}>You buy from</dt><dd className={value}>{chain.buy}</dd></div>}
-          {chain.sell && <div className={line}><dt className={label}>You sell to</dt><dd className={value}>{chain.sell}</dd></div>}
-        </dl>
+        <div className="min-w-0">
+          {(tab === 'details' || tab === 'trade') && (
+            <div className={card}>
+              <h3 className={cardTitle}>{tab === 'trade' ? 'How you trade' : 'Account details'}</h3>
+              <dl className="m-0">
+                {rows.filter(([, text]) => text).map(([name, text]) => (
+                  <div key={name} className={line}>
+                    <dt className={label}>{name}</dt>
+                    <dd className={value}>{text}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          )}
+          {tab === 'password' && <ChangePassword />}
+          {tab === 'delete' && <DeleteAccount />}
+        </div>
       </div>
     </div>
   );

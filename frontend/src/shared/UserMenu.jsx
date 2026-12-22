@@ -5,7 +5,6 @@ import { api } from './api';
 export default function UserMenu({ user, logout }) {
   const [count, setCount] = useState({ message: 0, rfq: 0 });
   const customer = user.role === 'customer';
-  const admin = Boolean(user.isAdmin);
 
   useEffect(() => {
     const check = () => api('/notifications').then(setCount).catch(() => {});
@@ -22,9 +21,7 @@ export default function UserMenu({ user, logout }) {
     <div className="drop">
       <button className="trigger" aria-label={`My account, ${total} unread`}>👤{badge(total)}</button>
       <div className="menu" onClick={() => document.activeElement.blur()}>
-        <strong>Hi, {user.name || user.email}</strong>
-
-        {admin && <Link to="/admin">Admin dashboard</Link>}
+        <strong>Hi, {user.name}</strong>
 
         {customer && <>
           <Link to="/orders">My orders</Link>
@@ -32,9 +29,10 @@ export default function UserMenu({ user, logout }) {
           <Link to="/rfqs">RFQs {badge(count.rfq)}</Link>
           <Link to="/messages">Messages {badge(count.message)}</Link>
           <Link to="/account">My Account</Link>
+          {user.isAdmin && <Link to="/admin">Seller verifications</Link>}
         </>}
 
-        {(customer || admin) && <button className="link" onClick={logout}>Logout</button>}
+        <button className="link" onClick={logout}>Logout</button>
       </div>
     </div>
   );

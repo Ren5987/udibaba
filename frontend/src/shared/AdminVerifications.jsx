@@ -143,7 +143,21 @@ function Overview({ stats, onGo }) {
 }
 
 function Applications({ onChange }) {
-  const [list, reload, error] = useData('/admin/verifications');
+  const [status, setStatus] = useState('pending');
+  return (<>
+    <div className="mb-4 flex flex-wrap gap-2">
+      {[['pending', '⏳ Pending'], ['approved', '✅ Approved'], ['rejected', '❌ Rejected']].map(([key, label]) => (
+        <button key={key} type="button" onClick={() => setStatus(key)} className={status === key ? primaryBtn : btn}>
+          {label}
+        </button>
+      ))}
+    </div>
+    <ApplicationList key={status} status={status} onChange={onChange} />
+  </>);
+}
+
+function ApplicationList({ status, onChange }) {
+  const [list, reload, error] = useData(`/admin/verifications?status=${status}`);
 
   const view = async (id, key) => {
     const tab = window.open('', '_blank');
@@ -156,9 +170,9 @@ function Applications({ onChange }) {
     } catch { tab?.close(); toast('Could not open the document', 'error'); }
   };
 
-  const decide = async (v, status) => {
+  const decide = async (v, decision) => {
     let note = '';
-    if (status === 'rejected') {
+    if (decision === 'rejected') {
       note = await promptBox({
         title: 'Reject this application?',
         message: 'Tell the seller why. They will see this reason.',
@@ -176,8 +190,8 @@ function Applications({ onChange }) {
       if (!ok) return;
     }
     try {
-      await api(`/admin/verifications/${v._id}`, 'PATCH', { status, note });
-      toast(status === 'approved' ? 'Seller approved' : 'Application rejected');
+      await api(`/admin/verifications/${v._id}`, 'PATCH', { status: decision, note });
+      toast(decision === 'approved' ? 'Seller approved' : 'Application rejected');
       reload();
       onChange();
     } catch (e) { toast(e.message, 'error'); }
@@ -186,7 +200,7 @@ function Applications({ onChange }) {
   if (!list) return <><ErrorNote message={error} />{!error && <Loading />}</>;
   return (<>
     <ErrorNote message={error} />
-    {!list.length && <Empty icon="🎉" title="All caught up">There are no seller applications waiting for review.</Empty>}
+    {!list.length && <Empty title={`No ${status} applications`} />}
     {list.map((v) => (
       <div key={v._id} className={`${card} mb-4 overflow-hidden`}>
         <div className="flex flex-wrap items-center justify-between gap-2 border-0 border-b border-solid border-slate-100 bg-slate-50 px-5 py-3">
@@ -209,12 +223,20 @@ function Applications({ onChange }) {
             {v.documents.map((d) => (
               <button key={d.key} className={btn} onClick={() => view(v._id, d.key)}>📄 {DOC_LABELS[d.key] || d.key}</button>
             ))}
-            {!v.documents.length && <span className="text-sm text-slate-500">No documents (old application, reject it)</span>}
+            {!v.documents.length && <span className="text-sm text-slate-500">No documents</span>}
           </div>
-          <div className="flex gap-2 border-0 border-t border-solid border-slate-100 pt-4">
-            <button className={primaryBtn} onClick={() => decide(v, 'approved')}>Approve</button>
-            <button className={dangerBtn} onClick={() => decide(v, 'rejected')}>Reject</button>
-          </div>
+          {status === 'rejected' && (
+            <p className="m-0 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700"><strong>Rejection reason:</strong> {v.note || 'none'}</p>
+          )}
+          {status === 'approved' && (
+            <p className="m-0 rounded-lg bg-green-50 px-3 py-2 text-sm font-semibold text-green-700">✓ Approved</p>
+          )}
+          {status === 'pending' && (
+            <div className="flex gap-2 border-0 border-t border-solid border-slate-100 pt-4">
+              <button className={primaryBtn} onClick={() => decide(v, 'approved')}>Approve</button>
+              <button className={dangerBtn} onClick={() => decide(v, 'rejected')}>Reject</button>
+            </div>
+          )}
         </div>
       </div>
     ))}

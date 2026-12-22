@@ -9,10 +9,10 @@ import Stripe from 'stripe';
 import nodemailer from 'nodemailer';
 import multer from 'multer';
 import { OAuth2Client } from 'google-auth-library';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomInt } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { User, Product, Order, Inquiry, Verification, Category, Review } from './models.js';
+import { User, Product, Order, Inquiry, Verification, Category, Review, PendingUser, PasswordReset  } from './models.js';
 import { recommend } from './related.js';
 import { createReadStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
@@ -89,6 +89,12 @@ const docUpload = multer({
 }).fields(DOC_KEYS.map((name) => ({ name, maxCount: 1 })));
 
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
+
+const checkPassword = (p) => {
+  if (!/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,64}$/.test(p))
+    fail(400, 'Use 8 to 64 characters with uppercase, lowercase, a number and a symbol');
+};
+
 const readToken = (req) => {
   try {
     return jwt.verify(req.headers.authorization?.split(' ')[1], JWT_SECRET);
@@ -98,12 +104,15 @@ const viewer = (req) => { // logged-out visitors count as customers
   try { return jwt.verify(req.headers.authorization?.split(' ')[1], JWT_SECRET); }
   catch { return { role: 'customer' }; }
 };
-const auth = (role) => (req, res, next) => {
+
+const auth = (role) => async (req, res, next) => {
   req.user = readToken(req);
-  const group = req.user.role === 'customer' ? 'customer' : 'retailer'; // 'retailer' means any seller
+  if (!(await User.exists({ _id: req.user.id }))) fail(401, 'Please log in again');
+  const group = ['customer', 'admin'].includes(req.user.role) ? req.user.role : 'retailer';
   if (role && group !== role) return res.status(403).json({ message: 'Your account type cannot do this' });
   next();
 };
+
 // Admin = the user's "admin" field in the database is 1
 const adminOnly = async (req, res, next) => {
   req.user = readToken(req);
@@ -116,28 +125,162 @@ const session = (u) => ({
   user: { id: u.id, name: u.name, email: u.email, role: u.role, isAdmin: u.admin === 1 },
 });
 const mail = async (to, subject, text) => {
-  if (!SMTP_HOST) return;
+  if (!SMTP_HOST) return false;
   try {
     const port = Number(SMTP_PORT) || 587;
     const transport = nodemailer.createTransport({ host: SMTP_HOST, port, secure: port === 465, auth: { user: SMTP_USER, pass: SMTP_PASS } });
     await transport.sendMail({ from: SMTP_USER, to, subject, text });
-  } catch (e) { console.error('Email failed:', e.message); }
+    return true;
+  } catch (e) { console.error('Email failed:', e.message); return false; }
 };
 const welcome = (u) => mail(u.email, 'Welcome to TradeDock', `Hi ${u.name}, your account is ready.`);
 
+const passwordChanged = (u) => mail(u.email, 'Your password was changed',
+  `Hi ${u.name}, your password was just changed. If this wasn't you, use "Forgot password?" on the sign-in page right away.`);
+
 // Accounts: everyone starts as a customer
 app.post('/api/register', async (req, res) => {
-  const { name, email, password } = req.body;
-  if (!password || password.length < 8) fail(400, 'Password needs at least 8 characters');
-  const user = await User.create({ name, email, role: 'customer', password: await bcrypt.hash(String(password), 10) });
+  const name = String(req.body.name ?? '').trim();
+  const email = String(req.body.email ?? '').trim().toLowerCase();
+  const password = String(req.body.password ?? '');
+  if (!name || !/^\S+@\S+\.\S+$/.test(email)) fail(400, 'Enter your name and a valid email');
+  checkPassword(password);
+  if (await User.exists({ email })) fail(409, 'That email is already registered');
+  const old = await PendingUser.findOne({ email });
+  if (old && Date.now() - old.sentAt < 60000) fail(429, 'Please wait a minute before asking for a new code');
+
+  const code = String(randomInt(100000, 1000000));
+  await PendingUser.findOneAndUpdate({ email }, {
+    name, email, attempts: 0, sentAt: new Date(),
+    password: await bcrypt.hash(password, 10),
+    codeHash: await bcrypt.hash(code, 10),
+    expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+  }, { upsert: true });
+
+  if (!(await mail(email, 'Your verification code', `Hi ${name}, your code is ${code}. It expires in 10 minutes.`))) {
+    await PendingUser.deleteOne({ email });
+    fail(500, 'Could not send the email. Please try again later.');
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/verify-email', async (req, res) => {
+  const email = String(req.body.email ?? '').trim().toLowerCase();
+  const p = await PendingUser.findOneAndUpdate(
+    { email, attempts: { $lt: 5 }, expiresAt: { $gt: new Date() } },
+    { $inc: { attempts: 1 } });
+  if (!p) fail(400, 'Code expired or too many tries. Request a new one.');
+  const ok = await bcrypt.compare(String(req.body.code ?? ''), p.codeHash)
+    && await bcrypt.compare(String(req.body.password ?? ''), p.password);
+  if (!ok) fail(400, 'Wrong code');
+  const user = await User.create({ name: p.name, email, role: 'customer', password: p.password });
+  await p.deleteOne();
   welcome(user);
   res.status(201).json(session(user));
 });
+
 app.post('/api/login', async (req, res) => {
   const user = await User.findOne({ email: String(req.body.email).toLowerCase() });
   if (!user?.password || !(await bcrypt.compare(String(req.body.password), user.password))) fail(401, 'Wrong email or password');
   res.json(session(user));
 });
+
+app.post('/api/forgot-password', async (req, res) => {
+  const email = String(req.body.email ?? '').trim().toLowerCase();
+  if (!/^\S+@\S+\.\S+$/.test(email)) fail(400, 'Enter a valid email');
+  const old = await PasswordReset.findOne({ email });
+  if (old && Date.now() - old.sentAt < 60000) fail(429, 'Please wait a minute before asking for a new code');
+
+  const code = String(randomInt(100000, 1000000));
+  await PasswordReset.findOneAndUpdate({ email }, {
+    email, attempts: 0, sentAt: new Date(),
+    codeHash: await bcrypt.hash(code, 10),
+    expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+  }, { upsert: true });
+
+  const user = await User.findOne({ email });
+  if (user?.password) mail(email, 'Reset your password', `Your password reset code is ${code}. It expires in 10 minutes.`);
+  else if (user) mail(email, 'Signing in to your account', 'Your account has no password. Please use Continue with Google or Facebook.');
+  res.json({ ok: true }); // same answer either way, so nobody can check who is registered
+});
+
+app.post('/api/verify-reset-code', async (req, res) => {
+  const email = String(req.body.email ?? '').trim().toLowerCase();
+  const r = await PasswordReset.findOneAndUpdate(
+    { email, attempts: { $lt: 5 }, expiresAt: { $gt: new Date() } },
+    { $inc: { attempts: 1 } });
+  if (!r) fail(400, 'Code expired or too many tries. Request a new one.');
+  if (!(await bcrypt.compare(String(req.body.code ?? ''), r.codeHash))) fail(400, 'Wrong code');
+  await PasswordReset.updateOne({ _id: r._id }, { $inc: { attempts: -1 } }); // a correct code is not a failed try
+  res.json({ ok: true });
+});
+
+app.post('/api/reset-password', async (req, res) => {
+  const email = String(req.body.email ?? '').trim().toLowerCase();
+  const password = String(req.body.password ?? '');
+  checkPassword(password);
+  const r = await PasswordReset.findOneAndUpdate(
+    { email, attempts: { $lt: 5 }, expiresAt: { $gt: new Date() } },
+    { $inc: { attempts: 1 } });
+  if (!r) fail(400, 'Code expired or too many tries. Request a new one.');
+  const user = await User.findOne({ email });
+  if (!user?.password || !(await bcrypt.compare(String(req.body.code ?? ''), r.codeHash))) fail(400, 'Wrong code');
+  user.password = await bcrypt.hash(password, 10);
+  await user.save();
+  passwordChanged(user);
+  await r.deleteOne();
+  res.json(session(user));
+});
+
+app.post('/api/change-password', auth(), async (req, res) => {
+  const user = await User.findById(req.user.id);
+  const password = String(req.body.password ?? '');
+  if (!user?.password) fail(400, 'You sign in with Google or Facebook, so there is no password to change');
+  if (!(await bcrypt.compare(String(req.body.current ?? ''), user.password))) fail(400, 'Current password is wrong');
+  checkPassword(password);
+  user.password = await bcrypt.hash(password, 10);
+  await user.save();
+  passwordChanged(user);
+  res.json({ ok: true });
+});
+
+
+app.post('/api/delete-account', auth(), async (req, res) => {
+  const user = await User.findById(req.user.id);
+  const id = user._id;
+  if (user.admin === 1) fail(403, 'Admin accounts cannot be deleted here');
+  if (req.body.confirm !== 'DELETE') fail(400, 'Type DELETE to confirm');
+  if (user.password && !(await bcrypt.compare(String(req.body.password ?? ''), user.password))) fail(400, 'Wrong password');
+  const waiting = await Order.exists({ status: 'paid', $or: [
+    { customer: id, 'items.shipped': false },
+    { items: { $elemMatch: { retailer: id, shipped: false } } },
+  ] });
+  if (waiting) fail(409, 'You have paid orders that are not shipped yet. Delete your account after they are shipped.');
+
+  const products = await Product.find({ retailer: id });
+  await Product.deleteMany({ retailer: id });
+  products.flatMap((p) => [...p.images, ...p.videos]).forEach((url) => removeMedia(url));
+
+  const v = await Verification.findOne({ user: id });
+  if (v) { v.documents.forEach((d) => removeDoc(d.file)); await v.deleteOne(); }
+
+  await Review.deleteMany({ $or: [{ author: id }, { seller: id }] });
+  await Inquiry.deleteMany({ $or: [{ buyer: id }, { seller: id }] });
+  await Inquiry.updateMany({}, { $pull: { replies: { from: id }, unread: id } }, { timestamps: false });
+
+  for (const c of await Category.find({ createdBy: id })) {
+    if (await Product.exists({ category: c.name })) await c.updateOne({ $unset: { createdBy: 1 } });
+    else await c.deleteOne();
+  }
+
+  await Order.updateMany({ customer: id }, { address: 'Account deleted' });
+  await PasswordReset.deleteMany({ email: user.email });
+  await user.deleteOne();
+  mail(user.email, 'Your account was deleted', `Hi ${user.name}, your account has been permanently deleted.`);
+  res.json({ ok: true });
+});
+
+
 app.get('/api/me', async (req, res) => {
   const user = await User.findById(readToken(req).id);
   if (!user) fail(401, 'Please log in again');
@@ -192,6 +335,16 @@ app.get('/api/verification', auth(), async (req, res) => {
   const editUntil = v.editUntil || new Date(new Date(v.createdAt).getTime() + EDIT_WINDOW_MS);
   res.json({ ...v, editUntil, serverNow: Date.now() });
 });
+
+
+app.get('/api/verification/documents/:key', auth(), async (req, res) => {
+  const v = await Verification.findOne({ user: req.user.id });
+  const doc = v?.documents.find((d) => d.key === req.params.key);
+  if (!doc) fail(404, 'Document not found');
+  await sendDoc(res, doc.file);
+});
+
+
 app.post('/api/verification', auth('customer'), docUpload, async (req, res) => {
   const uploaded = Object.values(req.files || {}).flat();
   try {
@@ -206,7 +359,7 @@ app.post('/api/verification', auth('customer'), docUpload, async (req, res) => {
     if (old?.status === 'approved') fail(409, 'Your application was already approved');
     const editing = old?.status === 'pending';
     const deadline = editing ? (old.editUntil || new Date(old.createdAt.getTime() + EDIT_WINDOW_MS)) : null;
-    if (editing && Date.now() > deadline.getTime()) fail(403, 'The 24-hour edit window has closed. Your application can no longer be changed.');
+    if (editing) fail(403, 'Your application is under review and cannot be changed.');
 
     // Documents already uploaded are kept unless a new file is sent for the same slot
     const have = new Set((old?.documents || []).map((d) => d.key));
@@ -254,14 +407,20 @@ app.post('/api/verification', auth('customer'), docUpload, async (req, res) => {
 
 
 
-app.get('/api/admin/verifications', adminOnly, async (req, res) =>
-  res.json(await Verification.find({ status: 'pending' }).populate('user', 'name email').select('-documents.file').sort('createdAt')));
+app.get('/api/admin/verifications', adminOnly, async (req, res) => {
+  const status = ['approved', 'rejected'].includes(req.query.status) ? req.query.status : 'pending';
+  res.json(await Verification.find({ status }).populate('user', 'name email')
+    .select('-documents.file').sort(status === 'pending' ? 'createdAt' : '-updatedAt'));
+});
+
+
 app.get('/api/admin/verifications/:id/documents/:key', adminOnly, async (req, res) => {
   const v = await Verification.findById(req.params.id);
   const doc = v?.documents.find((d) => d.key === req.params.key);
   if (!doc) fail(404, 'Document not found');
   await sendDoc(res, doc.file);
 });
+
 app.patch('/api/admin/verifications/:id', adminOnly, async (req, res) => {
   const { status, note } = req.body;
   if (!['approved', 'rejected'].includes(status)) fail(400, 'Invalid decision');
@@ -271,10 +430,12 @@ app.patch('/api/admin/verifications/:id', adminOnly, async (req, res) => {
   v.note = String(note || '');
   await v.save();
   const user = await User.findById(v.user);
-  if (status === 'approved') { user.role = v.role; await user.save(); }
-  mail(user.email, 'Your seller application', status === 'approved'
-    ? `Approved! Your account is now a ${v.role} account. Open ${FRONTEND_URL}`
-    : `Your application was rejected. ${v.note}`.trim());
+  if (status === 'approved') { user[user.admin === 1 ? 'previousRole' : 'role'] = v.role; await user.save(); }
+    mail(user.email,
+    status === 'approved' ? 'Your seller application was approved' : 'Your seller application was rejected',
+    status === 'approved'
+    ? `Hi ${user.name},\n\nGood news! ${v.businessName} is approved, and your account is now a ${v.role} account.\n\nOpen Udibaba: ${FRONTEND_URL}`
+    : `Hi ${user.name},\n\nSorry, your ${v.role} application for ${v.businessName} was rejected.\n\nReason: ${v.note || 'No reason given'}\n\nPlease correct it and apply again: ${FRONTEND_URL}`);
   res.json({ ok: true });
 });
 
@@ -296,12 +457,13 @@ app.post('/api/categories', auth('retailer'), async (req, res) => {
 
 // Sellers can delete their own categories and the built-in ones (which have no creator)
 app.get('/api/my-categories', auth('retailer'), async (req, res) =>
-  res.json((await Category.find({ createdBy: { $in: [req.user.id, null] } }).lean()).map((c) => c.name)));
+  res.json((await Category.find({ createdBy: req.user.id }).lean()).map((c) => c.name)));
 
 app.delete('/api/categories/:name', auth('retailer'), async (req, res) => {
-  const c = await Category.findOne({ key: req.params.name.toLowerCase(), createdBy: { $in: [req.user.id, null] } });
+   const c = await Category.findOne({ key: req.params.name.toLowerCase(), createdBy: req.user.id });
   if (!c) fail(404, 'You cannot delete this category');
   if (await Product.exists({ category: c.name })) fail(409, 'Products are still using this category');
+  if (await Product.exists({ category: c.name, retailer: req.user.id })) fail(409, 'Your products are still using this category');
   await c.deleteOne();
   res.json({ ok: true });
 });
@@ -602,6 +764,8 @@ app.use((err, req, res, next) => {
 });
 
 await mongoose.connect(DATABASE);
+await User.collection.updateMany({ admin: 1, role: { $ne: 'admin' } },
+  [{ $set: { previousRole: '$role', role: 'admin' } }]);
 
 // Save the built-in categories once, so deleted ones don't come back after a restart
 const settings = mongoose.connection.collection('settings');

@@ -47,7 +47,7 @@ export default function ProductGallery({ product }) {
                 onClick={() => setOpen(true)}
               />
             : <>
-                <video key={current.src} src={current.src} controls preload="metadata" className="absolute inset-0 h-full w-full bg-black object-contain" />
+                <video key={current.src} src={current.src} muted  controls playsInline  preload="metadata" className="absolute inset-0 h-full w-full bg-black object-contain" />
                 <button
                   type="button"
                   onClick={() => setOpen(true)}
