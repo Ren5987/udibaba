@@ -78,10 +78,10 @@ export default function Account({ user }) {
             <div className={card}>
               <h3 className={cardTitle}>{tab === 'trade' ? 'How you trade' : 'Account details'}</h3>
               <dl className="m-0">
-                {rows.filter(([, text]) => text).map(([name, text]) => (
+                {rows.filter(([name, text]) => text || (user.facebook && name === 'Email address')).map(([name, text]) => (
                   <div key={name} className={line}>
                     <dt className={label}>{name}</dt>
-                    <dd className={value}>{text}</dd>
+                    <dd className={value}>{user.facebook && tab === 'details' ? '\u00a0' : text}</dd>
                   </div>
                 ))}
               </dl>

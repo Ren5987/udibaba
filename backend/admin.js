@@ -56,6 +56,7 @@ router.get('/users', wrap(async (req, res) => {
     name: u.name,
     email: u.email,
     photo: u.photo,
+    facebookName: u.facebookName,
     role: u.role,
     joined: u._id.getTimestamp(),
     isAdmin: u.admin === 1,

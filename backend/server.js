@@ -123,7 +123,7 @@ const adminOnly = async (req, res, next) => {
 
 const session = (u) => ({
   token: jwt.sign({ id: u.id, role: u.role }, JWT_SECRET, { expiresIn: '7d' }),
-  user: { id: u.id, name: u.name, email: u.email, role: u.role, isAdmin: u.admin === 1, photo: u.photo },
+  user: { id: u.id, name: u.name, email: u.email, role: u.role, isAdmin: u.admin === 1, photo: u.photo, facebook: !!u.facebookId },
 });
 
 const mail = async (to, subject, text) => {
@@ -323,10 +323,10 @@ app.delete('/api/profile-photo', auth(), async (req, res) => res.json(await setP
 // Google and Facebook sign-in: the provider proves the email, then we ask for the Udibaba password
 const SOCIAL_SECRET = `${JWT_SECRET}:social`; // a ticket can never be used as a login token
 
-const socialStep = async (name, email, photo) => {
+const socialStep = async (name, email, photo, facebookName) => {
   email = email.toLowerCase();
   const user = await User.findOne({ email });
-  const ticket = jwt.sign({ name, email, photo }, SOCIAL_SECRET, { expiresIn: '10m' });
+  const ticket = jwt.sign({ name, email, photo, facebookName }, SOCIAL_SECRET, { expiresIn: '10m' });
   if (user?.password) return { step: 'password', email, ticket };
 
   // No password yet: email a code, at most once a minute
@@ -351,8 +351,13 @@ const readTicket = (ticket) => {
   catch { return fail(400, 'This took too long. Please click Google or Facebook again.'); }
 };
 
-const finishSocial = async (user, photo) => {
-  if (photo && !user.photo?.startsWith('/uploads/')) user.photo = photo;
+const finishSocial = async (user, { photo, facebookName }) => {
+  if (facebookName) user.facebookName = facebookName;
+  // Facebook only fills a missing or old Facebook photo; uploaded photos are never replaced
+  const replace = facebookName
+    ? !user.photo || /fbsbx|fbcdn/.test(user.photo)
+    : !user.photo?.startsWith('/uploads/');
+  if (photo && replace) user.photo = photo;
   if (!user.role) user.role = 'customer';
   await user.save();
   return session(user);
@@ -377,25 +382,33 @@ app.post('/api/auth/facebook', async (req, res) => {
   const token = String(req.body.accessToken || '');
   const graph = async (path, params) =>
     (await fetch(`https://graph.facebook.com/${path}?${new URLSearchParams(params)}`)).json();
-  // Make sure the token was issued for this app, not someone else's
   const check = await graph('debug_token', { input_token: token, access_token: `${FACEBOOK_APP_ID}|${FACEBOOK_APP_SECRET}` });
   if (!check.data?.is_valid || check.data.app_id !== FACEBOOK_APP_ID) fail(401, 'Facebook sign-in failed');
-  const profile = await graph('me', { fields: 'name,email', access_token: token });
-  if (!profile.email) fail(400, 'Facebook did not share your email. Use Google or email instead.');
-  res.json(await socialStep(profile.name || profile.email, profile.email));
+  const profile = await graph('me', { fields: 'id,name,picture.type(large)', access_token: token });
+  if (!profile.id) fail(401, 'Facebook sign-in failed');
+
+  const user = await User.findOne({ facebookId: profile.id })
+    || new User({ facebookId: profile.id, name: profile.name, role: 'customer' });
+  user.name = user.facebookName = profile.name;
+  const picture = profile.picture?.data;
+  if (picture?.url && !picture.is_silhouette && !user.photo?.startsWith('/uploads/')) user.photo = picture.url;
+  await user.save();
+  res.json(session(user));
 });
 
 // Returning user: check the Udibaba password
 app.post('/api/auth/social-password', async (req, res) => {
-  const { email, photo } = readTicket(req.body.ticket);
+  const details = readTicket(req.body.ticket);
+  const { email } = details;
   const user = await User.findOne({ email });
   if (!user?.password || !(await bcrypt.compare(String(req.body.password ?? ''), user.password))) fail(400, 'Wrong password');
-  res.json(await finishSocial(user, photo));
+  res.json(await finishSocial(user, details));
 });
 
 // First time: check the emailed code, then save the new password
 app.post('/api/auth/social-setup', async (req, res) => {
-  const { name, email, photo } = readTicket(req.body.ticket);
+  const details = readTicket(req.body.ticket);
+  const { name, email } = details;
   const password = String(req.body.password ?? '');
   checkPassword(password);
   const r = await PasswordReset.findOneAndUpdate(
@@ -409,7 +422,7 @@ app.post('/api/auth/social-setup', async (req, res) => {
   const isNew = !user;
   user ||= new User({ name, email, role: 'customer' });
   user.password = await bcrypt.hash(password, 10);
-  const data = await finishSocial(user, photo);
+  const data = await finishSocial(user, details);
   await r.deleteOne();
   if (isNew) welcome(user);
   res.json(data);
@@ -584,6 +597,14 @@ const buildMedia = (req, old) => {
     removed: [...oldImages.filter((u) => !images.includes(u)), ...oldVideos.filter((u) => !videos.includes(u))],
   };
 };
+
+// Buyers see only the seller's type, never the name
+const typeName = (role) => (role ? role[0].toUpperCase() + role.slice(1) : 'Seller');
+const hideSeller = (p, me) => (!p.retailer || String(p.retailer._id) === me
+  ? p
+  : { ...p, retailer: { ...p.retailer, name: typeName(p.retailer.role) } });
+
+
 app.get('/api/products', async (req, res) => {
   const sellerType = SELLERS_FOR[viewer(req).role];
   if (!sellerType) return res.json([]); // manufacturers have no one to buy from
@@ -591,7 +612,8 @@ app.get('/api/products', async (req, res) => {
   const q = String(req.query.q || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const filter = { title: new RegExp(q, 'i'), retailer: { $in: sellers } };
   if (req.query.category) filter.category = String(req.query.category);
-  res.json(await Product.find(filter).populate('retailer', 'name role').sort('-createdAt').limit(60));
+  const list = await Product.find(filter).populate('retailer', 'name role').sort('-createdAt').limit(60).lean();
+  res.json(list.map((p) => hideSeller(p, viewer(req).id)));
 });
 app.get('/api/my-products', auth('retailer'), async (req, res) => res.json(await Product.find({ retailer: req.user.id }).sort('-createdAt')));
 app.post('/api/products', auth('retailer'), upload, toMongo, async (req, res) => {
@@ -645,7 +667,7 @@ app.get('/api/products/:id', async (req, res) => {
     { $group: { _id: null, qty: { $sum: '$items.qty' } } },
   ]);
   const rows = await Review.find({ kind: 'product', product: p._id }).select('rating').lean();
-  res.json({ ...p.toObject(), sold: sold?.qty || 0, rating: { count: rows.length, avg: average(rows) } });
+  res.json({ ...hideSeller(p.toObject(), viewer(req).id), sold: sold?.qty || 0, rating: { count: rows.length, avg: average(rows) } });
 });
 
 
@@ -672,7 +694,7 @@ app.get('/api/products/:id/similar', async (req, res) => {
     }
   }
   const bought = new Map([...who].map(([key, people]) => [key, people.size]));
-  res.json(recommend(p, pool, bought));
+  res.json(recommend(p, pool.map((x) => hideSeller(x, viewer(req).id)), bought));
 });
 
 app.get('/api/products/:id/similar', async (req, res) => {
@@ -769,6 +791,15 @@ app.get('/api/inquiries', auth(), async (req, res) => {
   if (type === 'rfq' && req.user.role !== 'customer') {
     list.forEach((i) => { i.replies = i.replies.filter((r) => String(r.from) === req.user.id); });
   }
+    list.forEach((i) => {
+    if (i.seller && String(i.seller._id) !== req.user.id) {
+      const sellerId = String(i.seller._id);
+      const name = typeName(i.seller.role);
+      i.seller = { ...i.seller, name };
+      i.replies = i.replies.map((r) => (String(r.from) === sellerId ? { ...r, name } : r));
+    }
+    if (type === 'rfq' && req.user.role === 'customer') i.replies = i.replies.map((r) => ({ ...r, name: 'Retailer' }));
+  });
   res.json(list);
 });
 app.post('/api/inquiries/read', auth(), async (req, res) => {
@@ -833,6 +864,7 @@ app.use((err, req, res, next) => {
 });
 
 await mongoose.connect(DATABASE);
+await User.syncIndexes();
 await User.collection.updateMany({ admin: 1, role: { $ne: 'admin' } },
   [{ $set: { previousRole: '$role', role: 'admin' } }]);
 

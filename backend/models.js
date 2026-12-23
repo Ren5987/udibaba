@@ -5,7 +5,9 @@ const num = (min) => ({ type: Number, required: true, min });
 
 export const User = model('User', new Schema({
   name: { type: String, required: true },
-  email: { type: String, required: true, unique: true, lowercase: true },
+  email: { type: String, unique: true, sparse: true, lowercase: true }, // Facebook users have none
+  facebookId: { type: String, unique: true, sparse: true },
+  facebookName: String,
   photo: String, // Google profile picture
   password: String, // empty for Google/Facebook accounts
   role: { type: String, enum: ['customer', 'retailer', 'manufacturer', 'wholesaler', 'admin'], default: 'customer' },

@@ -297,8 +297,7 @@ function Users() {
                   <td className={`${td} font-semibold`}>
                     <UserAvatar user={u}>
                       {u.name}
-                      {u.isAdmin && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-700">Admin</span>}
-                    </UserAvatar>
+                      {u.facebookName && <span className="mt-0.5 block text-xs font-normal text-blue-600">Facebook: {u.facebookName}</span>}                    </UserAvatar>
                   </td>
                   <td className={`${td} break-all`}>{u.email}</td>
                   <td className={td}>
