@@ -320,18 +320,42 @@ app.post('/api/profile-photo', auth(), photoUpload, async (req, res) => {
 app.delete('/api/profile-photo', auth(), async (req, res) => res.json(await setPhoto(req.user.id)));
 
 
-// Google and Facebook sign-in
-const socialUser = async (name, email, canLink = false) => {
-  const user = await User.findOne({ email: email.toLowerCase() });
-  if (!user) {
-    const created = await User.create({ name, email, role: 'customer' });
-    welcome(created);
-    return created;
+// Google and Facebook sign-in: the provider proves the email, then we ask for the Udibaba password
+const SOCIAL_SECRET = `${JWT_SECRET}:social`; // a ticket can never be used as a login token
+
+const socialStep = async (name, email, photo) => {
+  email = email.toLowerCase();
+  const user = await User.findOne({ email });
+  const ticket = jwt.sign({ name, email, photo }, SOCIAL_SECRET, { expiresIn: '10m' });
+  if (user?.password) return { step: 'password', email, ticket };
+
+  // No password yet: email a code, at most once a minute
+  const old = await PasswordReset.findOne({ email });
+  if (!old || Date.now() - old.sentAt >= 60000) {
+    const code = String(randomInt(100000, 1000000));
+    await PasswordReset.findOneAndUpdate({ email }, {
+      email, attempts: 0, sentAt: new Date(),
+      codeHash: await bcrypt.hash(code, 10),
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+    }, { upsert: true });
+    if (!(await mail(email, 'Your verification code', `Hi ${name}, your code is ${code}. It expires in 10 minutes.`))) {
+      await PasswordReset.deleteOne({ email });
+      fail(500, 'Could not send the email. Please try again later.');
+    }
   }
-    // Only Google may open a password account, for addresses Google itself manages
-  if (user.password && !canLink) fail(409, 'This email has a password account. Please sign in with your password.');
-  if (!user.role) { user.role = 'customer'; await user.save(); }
-  return user;
+  return { step: 'create', email, ticket };
+};
+
+const readTicket = (ticket) => {
+  try { return jwt.verify(String(ticket), SOCIAL_SECRET); }
+  catch { return fail(400, 'This took too long. Please click Google or Facebook again.'); }
+};
+
+const finishSocial = async (user, photo) => {
+  if (photo && !user.photo?.startsWith('/uploads/')) user.photo = photo;
+  if (!user.role) user.role = 'customer';
+  await user.save();
+  return session(user);
 };
 
 app.post('/api/auth/google', async (req, res) => {
@@ -345,13 +369,7 @@ app.post('/api/auth/google', async (req, res) => {
     fail(401, 'Google sign-in failed');
   }
   if (!profile.email_verified) fail(401, 'Your Google email is not verified');
-  const googleOwned = profile.email.endsWith('@gmail.com') || !!profile.hd;
-  const user = await socialUser(profile.name || profile.email, profile.email, googleOwned);
-  if (profile.picture && !user.photo?.startsWith('/uploads/')) {
-    await User.updateOne({ _id: user._id }, { photo: profile.picture });
-    user.photo = profile.picture;
-  }
-  res.json(session(user));
+  res.json(await socialStep(profile.name || profile.email, profile.email, profile.picture));
 });
 
 app.post('/api/auth/facebook', async (req, res) => {
@@ -364,7 +382,37 @@ app.post('/api/auth/facebook', async (req, res) => {
   if (!check.data?.is_valid || check.data.app_id !== FACEBOOK_APP_ID) fail(401, 'Facebook sign-in failed');
   const profile = await graph('me', { fields: 'name,email', access_token: token });
   if (!profile.email) fail(400, 'Facebook did not share your email. Use Google or email instead.');
-  res.json(session(await socialUser(profile.name || profile.email, profile.email)));
+  res.json(await socialStep(profile.name || profile.email, profile.email));
+});
+
+// Returning user: check the Udibaba password
+app.post('/api/auth/social-password', async (req, res) => {
+  const { email, photo } = readTicket(req.body.ticket);
+  const user = await User.findOne({ email });
+  if (!user?.password || !(await bcrypt.compare(String(req.body.password ?? ''), user.password))) fail(400, 'Wrong password');
+  res.json(await finishSocial(user, photo));
+});
+
+// First time: check the emailed code, then save the new password
+app.post('/api/auth/social-setup', async (req, res) => {
+  const { name, email, photo } = readTicket(req.body.ticket);
+  const password = String(req.body.password ?? '');
+  checkPassword(password);
+  const r = await PasswordReset.findOneAndUpdate(
+    { email, attempts: { $lt: 5 }, expiresAt: { $gt: new Date() } },
+    { $inc: { attempts: 1 } });
+  if (!r) fail(400, 'Code expired or too many tries. Click Google or Facebook again.');
+  if (!(await bcrypt.compare(String(req.body.code ?? ''), r.codeHash))) fail(400, 'Wrong code');
+
+  let user = await User.findOne({ email });
+  if (user?.password) fail(409, 'This account already has a password. Please sign in again.');
+  const isNew = !user;
+  user ||= new User({ name, email, role: 'customer' });
+  user.password = await bcrypt.hash(password, 10);
+  const data = await finishSocial(user, photo);
+  await r.deleteOne();
+  if (isNew) welcome(user);
+  res.json(data);
 });
 
 // Seller application
