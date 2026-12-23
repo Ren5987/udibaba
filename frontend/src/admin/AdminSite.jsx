@@ -1,8 +1,6 @@
 import { Routes, Route, Link, Navigate } from 'react-router-dom';
 import AdminVerifications from '../shared/AdminVerifications';
-
-const initials = (name = '') =>
-  name.split(' ').filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
+import ProfilePhoto from '../shared/ProfilePhoto';
 
 // The header and the page use the same width and side spacing, so their edges line up
 const shell = 'mx-auto box-border w-full max-w-[1280px] px-[5%]';
@@ -23,12 +21,7 @@ export default function AdminSite({ user, logout }) {
           </Link>
 
           <div className="flex items-center gap-3">
-            <div
-              aria-hidden="true"
-              className="flex size-9 flex-none items-center justify-center rounded-full bg-orange-100 text-sm font-extrabold text-[#e85d04]"
-            >
-              {initials(name)}
-            </div>
+            <ProfilePhoto user={user} className="size-9 border-0 bg-orange-100 text-sm text-[#e85d04]" />
             <div className="hidden min-w-0 flex-col leading-tight sm:flex">
               <strong className="max-w-[220px] truncate text-sm text-[#102a43]">{name}</strong>
               <span className="max-w-[220px] truncate text-xs text-slate-500">{user.email}</span>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api, money } from './api';
 import { toast, confirmBox, promptBox } from './ui';
+import UserAvatar from './UserAvatar';
 
 const PAGES = {
   Overview: { icon: '📊', title: 'Overview', text: 'A quick look at how the marketplace is doing.' },
@@ -294,8 +295,10 @@ function Users() {
               return (
                 <tr key={u._id} className="hover:bg-slate-50">
                   <td className={`${td} font-semibold`}>
-                    {u.name}
-                    {u.isAdmin && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-700">Admin</span>}
+                    <UserAvatar user={u}>
+                      {u.name}
+                      {u.isAdmin && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-700">Admin</span>}
+                    </UserAvatar>
                   </td>
                   <td className={`${td} break-all`}>{u.email}</td>
                   <td className={td}>

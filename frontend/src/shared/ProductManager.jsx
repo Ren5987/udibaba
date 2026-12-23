@@ -251,10 +251,10 @@ export default function ProductManager({ heading: title }) {
 
         <h4 className={section}>Pricing and stock</h4>
         <div className="[display:grid] grid-cols-1 gap-3 sm:grid-cols-2">
-          {numberField('price', 'Price per piece (USD)', '0.01')}
+          {numberField('price', 'Price per piece (Rs.)', '0.01')}
           {numberField('moq', 'Minimum order')}
           {numberField('bulkQty', 'Bulk quantity')}
-          {numberField('bulkPrice', 'Bulk price (USD)', '0.01')}
+          {numberField('bulkPrice', 'Bulk price (Rs.)', '0.01')}
         </div>
         {numberField('stock', 'Stock')}
 

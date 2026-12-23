@@ -25,7 +25,7 @@ export default function ProductCard({ p, user, cart, add, favorites, toggle }) {
     });
     if (!text) return;
     try {
-      await api('/inquiries', 'POST', { type: 'message', productId: p._id, text });
+      await api('/inquiries', 'POST', { type: 'message', productId: p._id, text: `${text}\n\nProduct: ${window.location.origin}/product/${p._id}` });
       toast('Message sent. You will see the reply under Messages.');
     } catch (e) { toast(e.message, 'error'); }
   };
@@ -34,7 +34,7 @@ export default function ProductCard({ p, user, cart, add, favorites, toggle }) {
     <article className="product-card" onClick={open}>
       <CardImage product={p} />
       <h3 className="product-title">
-        <Link to={`/product/${p._id}`} title={p.title} className="text-inherit no-underline hover:underline">{p.title}</Link>
+        <Link to={`/product/${p._id}`} title={p.title} className="text-inherit no-underline">{p.title}</Link>
       </h3>
       <div className="product-price">{money(p.bulkPrice)} - {money(p.price)}</div>
       <div className="product-meta">MOQ: {p.moq} pieces</div>

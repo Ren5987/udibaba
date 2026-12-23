@@ -1,3 +1,4 @@
+import ProfilePhoto from './ProfilePhoto';
 import { useState } from 'react';
 import ChangePassword from './ChangePassword';
 import DeleteAccount from './DeleteAccount';
@@ -25,7 +26,6 @@ const badge = 'rounded-full px-3 py-1.5 text-xs font-bold';
 
 export default function Account({ user }) {
   const [tab, setTab] = useState('details');
-  const initials = user.name.split(' ').filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
   const chain = ROLES[user.role] || {};
   const seller = user.role !== 'customer';
 
@@ -35,7 +35,7 @@ export default function Account({ user }) {
       ['Full name', user.name],
       ['Email address', user.email],
       ['Account type', <span className="capitalize">{user.role}</span>],
-      ['Verification', seller && '✓ Approved by the Udibaba admin'],
+      ['Verification', seller && '✓ Approved by the Udibaba.'],
       ['Account ID', String(user.id).slice(-8).toUpperCase()],
     ];
 
@@ -44,9 +44,7 @@ export default function Account({ user }) {
       <div className={card}>
         <div className="h-28 bg-gradient-to-r from-violet-700 via-violet-500 to-pink-500" />
         <div className="flex flex-wrap items-center gap-4 px-6 py-5">
-          <div aria-hidden="true" className="-mt-16 flex size-24 flex-none items-center justify-center rounded-full border-4 border-solid border-white bg-violet-100 text-3xl font-extrabold text-violet-700 shadow-lg">
-            {initials}
-          </div>
+          <ProfilePhoto user={user} className="-mt-16 size-24 border-4 border-solid border-white bg-violet-100 text-3xl text-violet-700 shadow-lg" />
           <div className="min-w-[200px] flex-1">
             <h2 className="m-0 break-words text-2xl font-bold text-[#102a43]">{user.name}</h2>
             <p className="m-0 break-words text-sm text-slate-500">{user.email}</p>

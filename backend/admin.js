@@ -55,6 +55,7 @@ router.get('/users', wrap(async (req, res) => {
     _id: u._id,
     name: u.name,
     email: u.email,
+    photo: u.photo,
     role: u.role,
     joined: u._id.getTimestamp(),
     isAdmin: u.admin === 1,

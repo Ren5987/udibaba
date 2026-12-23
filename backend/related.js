@@ -94,7 +94,8 @@ const has = (tokens, need) => need.length > 0 && need.every((w) => tokens.includ
 const isKind = (rule, tokens) =>
   rule.names.some((n) => has(tokens, n)) && !rule.items.some((it) => it.length > 1 && has(tokens, it));
 
-// pool: products the buyer may see. bought: Map(productId -> times bought in the same order as this product)
+
+// pool: products the buyer may see. bought: Map(productId -> number of different buyers who bought both)
 export function recommend(p, pool, bought = new Map()) {
   const mine = words(p.title);
   const head = mine.at(-1);
@@ -110,6 +111,7 @@ export function recommend(p, pool, bought = new Map()) {
 
   const similar = [];
   const together = [];
+  const others = []; // same category, used only to fill a short list
   for (const c of pool) {
     const t = words(c.title);
     const shared = mine.filter((w) => t.includes(w)).length;
@@ -126,13 +128,18 @@ export function recommend(p, pool, bought = new Map()) {
     let fit = 0;
     for (const r of myKinds) for (const it of r.items) if (has(t, it)) fit = Math.max(fit, it.length * 3);
     if (parents.some((r) => isKind(r, t))) fit = Math.max(fit, 4);
-    const score = (bought.get(String(c._id)) || 0) * 10 + fit;
+    const buyers = bought.get(String(c._id)) || 0;
+    const score = (buyers >= 2 ? buyers * 10 : 0) + fit; // one buyer alone may be a coincidence
     if (score > 0) together.push({ c, score });
+    else if (c.category === p.category) others.push(c);
   }
 
   const top = (list, n) => list.sort((a, b) => b.score - a.score).slice(0, n).map((x) => x.c);
-  return [
-    ...top(similar, 8).map((c) => ({ ...c, relation: 'similar' })),
+  const result = [
+    ...top(similar, 50).map((c) => ({ ...c, relation: 'similar' })),
     ...top(together, 10).map((c) => ({ ...c, relation: 'together' })),
   ];
+  // fewer than 8 matches: fill up with the newest products from the same category
+  const missing = Math.max(0, 8 - result.length);
+  return [...result, ...others.slice(0, missing).map((c) => ({ ...c, relation: 'similar' }))];
 }

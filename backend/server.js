@@ -1,11 +1,11 @@
-import adminRouter from './admin.js';
 import 'dotenv/config';
+import adminRouter from './admin.js';
+import payments from './payments.js';
 import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import Stripe from 'stripe';
 import nodemailer from 'nodemailer';
 import multer from 'multer';
 import { OAuth2Client } from 'google-auth-library';
@@ -18,7 +18,7 @@ import { createReadStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { saveDoc, sendDoc, removeDoc, removeMedia } from './storage.js';
 
-const { DATABASE, JWT_SECRET, STRIPE_API_KEY, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS,
+const { DATABASE, JWT_SECRET, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS,
   GOOGLE_CLIENT_ID, FACEBOOK_APP_ID, FACEBOOK_APP_SECRET } = process.env;
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
 if (!DATABASE || !JWT_SECRET) throw new Error('Set DATABASE and JWT_SECRET in backend/.env');
@@ -120,10 +120,12 @@ const adminOnly = async (req, res, next) => {
   if (!user || user.admin !== 1) fail(403, 'Admins only');
   next();
 };
+
 const session = (u) => ({
   token: jwt.sign({ id: u.id, role: u.role }, JWT_SECRET, { expiresIn: '7d' }),
-  user: { id: u.id, name: u.name, email: u.email, role: u.role, isAdmin: u.admin === 1 },
+  user: { id: u.id, name: u.name, email: u.email, role: u.role, isAdmin: u.admin === 1, photo: u.photo },
 });
+
 const mail = async (to, subject, text) => {
   if (!SMTP_HOST) return false;
   try {
@@ -275,6 +277,7 @@ app.post('/api/delete-account', auth(), async (req, res) => {
 
   await Order.updateMany({ customer: id }, { address: 'Account deleted' });
   await PasswordReset.deleteMany({ email: user.email });
+  removeMedia(user.photo);
   await user.deleteOne();
   mail(user.email, 'Your account was deleted', `Hi ${user.name}, your account has been permanently deleted.`);
   res.json({ ok: true });
@@ -287,19 +290,50 @@ app.get('/api/me', async (req, res) => {
   res.json(session(user));
 });
 
+
+// Profile photo
+const photoUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => imageTypes[file.mimetype] ? cb(null, true)
+    : cb(Object.assign(new Error('Use a JPG, PNG or WEBP photo'), { status: 400 })),
+}).single('photo');
+
+const setPhoto = async (id, photo) => {
+  const user = await User.findById(id);
+  const old = user.photo;
+  user.photo = photo;
+  await user.save();
+  await removeMedia(old);
+  return session(user);
+};
+
+app.post('/api/profile-photo', auth(), photoUpload, async (req, res) => {
+  if (!req.file) fail(400, 'Choose a photo');
+  const name = randomUUID() + imageTypes[req.file.mimetype];
+  await new Promise((resolve, reject) => mediaBucket()
+    .openUploadStream(name, { metadata: { contentType: req.file.mimetype } })
+    .on('finish', resolve).on('error', reject).end(req.file.buffer));
+  res.json(await setPhoto(req.user.id, `/uploads/${name}`));
+});
+
+app.delete('/api/profile-photo', auth(), async (req, res) => res.json(await setPhoto(req.user.id)));
+
+
 // Google and Facebook sign-in
-const socialUser = async (name, email) => {
+const socialUser = async (name, email, canLink = false) => {
   const user = await User.findOne({ email: email.toLowerCase() });
   if (!user) {
     const created = await User.create({ name, email, role: 'customer' });
     welcome(created);
     return created;
   }
-  // Sign-up emails are not verified, so never merge into a password account automatically
-  if (user.password) fail(409, 'This email has a password account. Please sign in with your password.');
+    // Only Google may open a password account, for addresses Google itself manages
+  if (user.password && !canLink) fail(409, 'This email has a password account. Please sign in with your password.');
   if (!user.role) { user.role = 'customer'; await user.save(); }
   return user;
 };
+
 app.post('/api/auth/google', async (req, res) => {
   if (!GOOGLE_CLIENT_ID) fail(500, 'Google sign-in is not set up');
   let profile;
@@ -311,8 +345,15 @@ app.post('/api/auth/google', async (req, res) => {
     fail(401, 'Google sign-in failed');
   }
   if (!profile.email_verified) fail(401, 'Your Google email is not verified');
-  res.json(session(await socialUser(profile.name || profile.email, profile.email)));
+  const googleOwned = profile.email.endsWith('@gmail.com') || !!profile.hd;
+  const user = await socialUser(profile.name || profile.email, profile.email, googleOwned);
+  if (profile.picture && !user.photo?.startsWith('/uploads/')) {
+    await User.updateOne({ _id: user._id }, { photo: profile.picture });
+    user.photo = profile.picture;
+  }
+  res.json(session(user));
 });
+
 app.post('/api/auth/facebook', async (req, res) => {
   if (!FACEBOOK_APP_ID || !FACEBOOK_APP_SECRET) fail(500, 'Facebook sign-in is not set up');
   const token = String(req.body.accessToken || '');
@@ -560,24 +601,30 @@ app.get('/api/products/:id', async (req, res) => {
 });
 
 
-// Similar products + products that go with this one
 app.get('/api/products/:id/similar', async (req, res) => {
   const { p } = await findVisible(req);
   const sellers = await User.find({ role: p.retailer.role }).distinct('_id');
-  const [pool, orders] = await Promise.all([
+  const [pool, buyers] = await Promise.all([
     Product.find({ _id: { $ne: p._id }, retailer: { $in: sellers } })
       .select('-description').populate('retailer', 'name role').sort('-createdAt').limit(600).lean(),
-    Order.find({ status: 'paid', 'items.product': p._id }).select('items.product').limit(300).lean(),
+    Order.distinct('customer', { status: 'paid', 'items.product': p._id }),
   ]);
-  // what else buyers put in the same order as this product
-  const bought = new Map();
+  // everything those buyers have paid for, in any order
+  const orders = await Order.find({ status: 'paid', customer: { $in: buyers } })
+    .select('customer items.product').sort('-createdAt').limit(2000).lean();
+
+  // count different buyers per product, so one person ordering twice counts once
+  const who = new Map();
   for (const o of orders) {
     for (const i of o.items) {
       const key = String(i.product);
-      if (key !== String(p._id)) bought.set(key, (bought.get(key) || 0) + 1);
+      if (key === String(p._id)) continue;
+      if (!who.has(key)) who.set(key, new Set());
+      who.get(key).add(String(o.customer));
     }
   }
-  res.json(recommend(p, pool, bought)); // nothing found = empty list = the section stays hidden
+  const bought = new Map([...who].map(([key, people]) => [key, people.size]));
+  res.json(recommend(p, pool, bought));
 });
 
 app.get('/api/products/:id/similar', async (req, res) => {
@@ -639,45 +686,7 @@ app.post('/api/products/:id/reviews', auth(), async (req, res) => {
 
 
 // Checkout and orders (customers buy from retailers, retailers from wholesalers, wholesalers from manufacturers)
-app.post('/api/checkout', auth(), async (req, res) => {
-  if (!STRIPE_API_KEY) fail(500, 'Payments are not set up yet');
-  const sellerType = SELLERS_FOR[req.user.role];
-  if (!sellerType) fail(403, 'Your account type cannot buy products');
-  const items = [];
-  for (const { id, qty } of req.body.items || []) {
-    const p = await Product.findById(String(id));
-    if (!p) fail(400, 'A product in your cart no longer exists');
-    const seller = await User.findById(p.retailer);
-    if (seller?.role !== sellerType) fail(403, `${p.title} is not available to your account type`);
-    if (!Number.isInteger(qty) || qty < p.moq || qty > p.stock) fail(400, `${p.title}: order between ${p.moq} and ${p.stock}`);
-    items.push({ product: p._id, retailer: p.retailer, title: p.title, qty, price: qty >= p.bulkQty ? p.bulkPrice : p.price });
-  }
-  if (!items.length) fail(400, 'Your cart is empty');
-  const total = items.reduce((s, i) => s + i.qty * i.price, 0);
-  const order = await Order.create({ customer: req.user.id, items, total, address: req.body.address });
-  const checkout = await new Stripe(STRIPE_API_KEY).checkout.sessions.create({
-    mode: 'payment',
-    line_items: items.map((i) => ({ quantity: i.qty, price_data: { currency: 'usd', unit_amount: Math.round(i.price * 100), product_data: { name: i.title } } })),
-    success_url: `${FRONTEND_URL}/success?order=${order.id}&session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${FRONTEND_URL}/cart`,
-  });
-  order.stripeSession = checkout.id;
-  await order.save();
-  res.json({ url: checkout.url });
-});
-app.post('/api/orders/confirm', auth(), async (req, res) => {
-  const order = await Order.findOne({ _id: String(req.body.order), customer: req.user.id, stripeSession: String(req.body.sessionId) });
-  if (!order) fail(404, 'Order not found');
-  const s = await new Stripe(STRIPE_API_KEY).checkout.sessions.retrieve(order.stripeSession);
-  if (s.payment_status !== 'paid') fail(400, 'Payment not completed');
-  const first = await Order.findOneAndUpdate({ _id: order._id, status: 'pending' }, { status: 'paid' });
-  if (first) {
-    for (const i of order.items) await Product.updateOne({ _id: i.product }, { $inc: { stock: -i.qty } });
-    const people = await User.find({ _id: [req.user.id, ...order.items.map((i) => i.retailer)] });
-    people.forEach((u) => mail(u.email, `Order ${order.id} paid`, `Order ${order.id} is paid. See: ${FRONTEND_URL}/orders`));
-  }
-  res.json({ ok: true });
-});
+payments(app, { auth, adminOnly, SELLERS_FOR, FRONTEND_URL, mail, fail });
 app.get('/api/orders', auth(), async (req, res) => {
   // Anything I bought (customers always, sellers with ?view=bought) versus orders I sell
   const mine = req.user.role === 'customer' || req.query.view === 'bought';
@@ -708,7 +717,7 @@ app.get('/api/notifications', auth(), async (req, res) => {
 });
 app.get('/api/inquiries', auth(), async (req, res) => {
   const type = req.query.type === 'rfq' ? 'rfq' : 'message';
-  const list = await Inquiry.find(visible(req.user, type)).populate('buyer seller', 'name role').sort('-updatedAt').lean();
+  const list = await Inquiry.find({ ...visible(req.user, type), hiddenFor: { $ne: req.user.id } }).populate('buyer seller', 'name role').sort('-updatedAt').lean();
   if (type === 'rfq' && req.user.role !== 'customer') {
     list.forEach((i) => { i.replies = i.replies.filter((r) => String(r.from) === req.user.id); });
   }
@@ -744,10 +753,22 @@ app.post('/api/inquiries/:id/reply', auth(), async (req, res) => {
   const allowed = i && (i.type === 'message' ? people.includes(me) : req.user.role === 'retailer');
   if (!allowed) fail(403, 'You cannot reply to this');
   const user = await User.findById(me);
-  await Inquiry.updateOne({ _id: i._id }, { $push: {
+  await Inquiry.updateOne({ _id: i._id }, { 
+    $set: { hiddenFor: [] }, 
+    $push: {
     replies: { from: me, name: user.name, text: String(req.body.text) },
     unread: { $each: people.filter((id) => id !== me) },
   } });
+  res.json({ ok: true });
+});
+
+app.delete('/api/inquiries/:id', auth(), async (req, res) => {
+  const me = req.user.id;
+  const result = await Inquiry.updateOne(
+    { _id: req.params.id, type: 'message', $or: [{ buyer: me }, { seller: me }] },
+    { $addToSet: { hiddenFor: me }, $pull: { unread: me } },
+    { timestamps: false });
+  if (!result.matchedCount) fail(404, 'Chat not found');
   res.json({ ok: true });
 });
 

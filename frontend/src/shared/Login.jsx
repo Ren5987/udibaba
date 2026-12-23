@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api } from './api';
 import Social from './Social';
 import ForgotPassword from './ForgotPassword';
+import PasswordInput from './PasswordInput';
 
 export default function Login({ login }) {
   const [error, setError] = useState('');
@@ -25,7 +26,7 @@ export default function Login({ login }) {
             <input name="email" type="email" autoComplete="email" required />
           </label>
           <label>Password
-            <input name="password" type="password" autoComplete="current-password" required />
+            <PasswordInput name="password" autoComplete="current-password" required />
           </label>
             <button type="button" onClick={() => setForgot(true)} className="cursor-pointer self-end border-0 bg-transparent p-0 text-sm font-semibold text-orange-600 hover:underline">
             Forgot password?

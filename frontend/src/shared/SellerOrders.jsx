@@ -26,7 +26,7 @@ export default function SellerOrders({ heading }) {
             <span className={i.shipped ? 'font-semibold text-green-600' : 'font-semibold text-amber-600'}>{i.shipped ? 'shipped' : 'not shipped'}</span>
           </div>
         ))}
-        <p className="m-0 mt-2 text-sm opacity-70">{o.customer?.name}, {o.customer?.email}<br />{o.address}</p>
+        <p className="m-0 mt-2 text-sm opacity-70">Paid by {o.method || 'stripe'}<br />{o.customer?.name}, {o.customer?.email}<br />{o.address}</p>
         {o.items.some((i) => !i.shipped) && (
           <button
             className="mt-3 cursor-pointer rounded-md border-0 bg-violet-700 px-4 py-2 text-sm font-bold text-white hover:bg-violet-800"

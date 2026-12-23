@@ -1,3 +1,4 @@
+import PasswordInput from './PasswordInput';
 import { useEffect, useState } from 'react';
 import { GoogleLogin } from '@react-oauth/google';
 import { FaFacebook } from 'react-icons/fa';
@@ -95,7 +96,7 @@ export default function Auth({ login }) {
       <h1>Log in</h1>
       <p>{email}</p>
       <form onSubmit={submit('/login')}>
-        <input name="password" type="password" placeholder="Password" required autoFocus />
+        <PasswordInput name="password" placeholder="Password" required autoFocus />
         <button className="go">Log in</button>
       </form>
       <button className="link" onClick={() => go('role')}>Create a new account</button>
@@ -110,8 +111,8 @@ export default function Auth({ login }) {
       <p>{email}</p>
         <form onSubmit={signup}>
         <input name="name" placeholder="Name or business name" required />
-          <input name="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)}
-          {...passwordRules} placeholder="Create a strong password" autoComplete="new-password" required />
+          <PasswordInput name="password" value={password} onChange={(e) => setPassword(e.target.value)}
+            {...passwordRules} placeholder="Create a strong password" autoComplete="new-password" required />
         <PasswordChecklist password={password} />
         <button className="go">Create account</button>
       </form>

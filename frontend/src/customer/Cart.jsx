@@ -1,9 +1,16 @@
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { api, money } from '../shared/api';
 import { mediaOf } from '../shared/Gallery';
 import { toast } from '../shared/ui';
 
+const METHODS = { khalti: 'Khalti', esewa: 'eSewa', connectips: 'connectIPS', bank: 'Bank transfer' };
+const PAY_INFO = {
+  khalti: { tag: 'K', color: 'bg-[#5c2d91]', text: 'Khalti wallet and banking' },
+  esewa: { tag: 'e', color: 'bg-[#60bb46]', text: 'eSewa mobile wallet' },
+  connectips: { tag: 'IPS', color: 'bg-[#0b5ca8]', text: 'Pay directly from your bank' },
+  bank: { tag: '🏦', color: 'bg-slate-600', text: 'Transfer and upload your receipt' },
+};
 const panel = 'box-border rounded-xl border border-solid border-[#e3e0f5] bg-white shadow-[0_4px_14px_#6d28d914]';
 const stepBtn = 'flex size-9 flex-none cursor-pointer items-center justify-center rounded-md border border-solid border-slate-300 bg-white p-0 text-lg leading-none text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40';
 
@@ -13,6 +20,19 @@ export default function Cart({ user, cart, setCart }) {
   const [busy, setBusy] = useState(false);
   const [capped, setCapped] = useState(null); // id of the item whose quantity hit the stock limit
 
+  const [method, setMethod] = useState('');
+  const [showPay, setShowPay] = useState(false);
+  const [ready, setReady] = useState({});
+  const nav = useNavigate();
+
+
+  useEffect(() => {
+    api('/payment-methods')
+      .then(({ methods }) => setReady(methods))
+      .catch((e) => setError(e.message));
+  }, [showPay]);
+
+  
   const price = (i) => (i.qty >= i.bulkQty ? i.bulkPrice : i.price);
   const clamp = (i, n) => Math.min(Math.max(n, i.moq), i.stock);
   const setQty = (id, qty) => setCart(cart.map((x) => (x._id === id ? { ...x, qty } : x)));
@@ -42,11 +62,31 @@ export default function Cart({ user, cart, setCart }) {
       setError(`${bad.title}: order between ${bad.moq} and ${bad.stock} pieces`);
       return;
     }
+    if (!showPay) { // first click only opens the payment options
+      setShowPay(true);
+      setError('');
+      return;
+    }    
     setBusy(true);
     setError('');
     try {
-      const { url } = await api('/checkout', 'POST', { address, items: cart.map((i) => ({ id: i._id, qty: i.qty })) });
-      window.location.href = url;
+      const next = await api('/checkout', 'POST', { method, address, items: cart.map((i) => ({ id: i._id, qty: i.qty })) });
+      if (next.bank) {
+        setCart([]);
+        toast('Order placed. Transfer the money and upload your receipt.', 'info');
+        nav('/orders');
+      } else if (next.fields) { // eSewa and connectIPS need a form POST
+        const form = document.createElement('form');
+        form.method = 'POST';
+        form.action = next.url;
+        Object.entries(next.fields).forEach(([name, value]) => {
+          form.appendChild(Object.assign(document.createElement('input'), { type: 'hidden', name, value }));
+        });
+        document.body.appendChild(form);
+        form.submit();
+      } else {
+        window.location.href = next.url;
+      }
     } catch (err) {
       setError(err.message);
       setBusy(false);
@@ -192,14 +232,51 @@ export default function Cart({ user, cart, setCart }) {
                 className="box-border min-h-24 w-full rounded-md border border-solid border-slate-300 bg-white px-3 py-2.5 text-sm font-normal text-[#102a43]"
               />
             </label>
-            {error && <p className="m-0 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+            {error && !showPay && <p className="m-0 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+
             <button
               disabled={busy}
-              className="h-12 w-full cursor-pointer rounded-md border-0 bg-violet-700 text-base font-bold text-white hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-60"
+              className="h-12 w-full cursor-pointer rounded-xl border-0 bg-violet-700 text-base font-bold text-white hover:bg-violet-800 disabled:opacity-60"
             >
-              {busy ? 'Opening payment…' : 'Pay with Stripe'}
+              Proceed payment
             </button>
-            <p className="m-0 text-center text-xs text-slate-500">🔒 Secure card payment. Your card details never reach the seller.</p>
+
+            {showPay && (
+              <dialog
+                tabIndex={-1}
+                ref={(d) => { if (d && !d.open) { d.showModal(); d.focus(); } }}
+                onClose={() => setShowPay(false)}
+                className="m-auto box-border w-[min(400px,calc(100vw-24px))] rounded-2xl border-0 bg-white p-0 text-slate-900 shadow-2xl outline-none backdrop:bg-slate-900/50"
+              >
+                <div className="flex items-center justify-between border-0 border-b border-solid border-slate-100 px-5 py-4">
+                  <h3 className="m-0 text-base font-bold">Payment</h3>
+                  <button type="button" aria-label="Close" onClick={() => setShowPay(false)} className="flex size-8 cursor-pointer items-center justify-center rounded-full border-0 bg-slate-100 p-0 text-xl text-slate-500">×</button>
+                </div>
+
+                <div className="flex flex-col gap-4 p-5">
+                  <div className="[display:grid] grid-cols-2 gap-3">
+                    {Object.entries(METHODS).map(([id, label]) => (
+                      <label key={id} className={`flex flex-col items-center gap-2 rounded-xl border border-solid px-2 py-4 text-center ${method === id ? 'border-violet-600 bg-violet-50 ring-2 ring-violet-600' : 'border-slate-200'} ${ready[id] ? 'cursor-pointer hover:border-violet-400' : 'cursor-not-allowed opacity-50'}`}>
+                        <input type="radio" name="method" checked={method === id} disabled={!ready[id]} onChange={() => setMethod(id)} className="sr-only" />
+                        <span className={`flex size-12 items-center justify-center rounded-full font-extrabold text-white ${PAY_INFO[id].color}`}>{PAY_INFO[id].tag}</span>
+                        <span className="text-sm font-semibold">{label}</span>
+                        {!ready[id] && <span className="text-xs text-slate-500">Unavailable</span>}
+                      </label>
+                    ))}
+                  </div>
+
+                  {error && <p className="m-0 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+
+                  <button
+                    disabled={busy || !method}
+                    className="h-12 w-full cursor-pointer rounded-xl border-0 bg-violet-700 text-base font-bold text-white hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {busy ? 'Please wait…' : method === 'bank' ? 'Place order' : `Pay ${money(total)}`}
+                  </button>
+                </div>
+              </dialog>
+            )}
+            <p className="m-0 text-center text-xs text-slate-500">🔒 Your payment details never reach the seller.</p>
           </>) : (
             <Link to="/login" className="flex h-12 items-center justify-center rounded-md bg-violet-700 text-base font-bold text-white no-underline hover:bg-violet-800">
               Log in to pay

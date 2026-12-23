@@ -6,6 +6,7 @@ const num = (min) => ({ type: Number, required: true, min });
 export const User = model('User', new Schema({
   name: { type: String, required: true },
   email: { type: String, required: true, unique: true, lowercase: true },
+  photo: String, // Google profile picture
   password: String, // empty for Google/Facebook accounts
   role: { type: String, enum: ['customer', 'retailer', 'manufacturer', 'wholesaler', 'admin'], default: 'customer' },
   previousRole: String, // the role to restore when admin access is removed
@@ -58,7 +59,11 @@ export const Order = model('Order', new Schema({
   address: { type: String, required: true },
   total: Number,
   stripeSession: String,
-  status: { type: String, enum: ['pending', 'paid'], default: 'pending' },
+  method: { type: String, enum: ['stripe', 'khalti', 'esewa', 'connectips', 'bank'], default: 'stripe' },
+  txnId: String, // the gateway's payment reference
+  receipt: String, // bank transfer proof (private)
+  note: String,
+  status: { type: String, enum: ['pending', 'review', 'paid'], default: 'pending' },
 }, { timestamps: true }));
 
 export const Inquiry = model('Inquiry', new Schema({
@@ -69,6 +74,7 @@ export const Inquiry = model('Inquiry', new Schema({
   text: { type: String, required: true },
   replies: [{ from: Schema.Types.ObjectId, name: String, text: String }],
   unread: [Schema.Types.ObjectId], // one entry per unread message
+  hiddenFor: [Schema.Types.ObjectId],
 }, { timestamps: true }));
 
 export const Review = model('Review', new Schema({

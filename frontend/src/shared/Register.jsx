@@ -4,6 +4,7 @@ import { api } from './api';
 import Social from './Social';
 import VerifyEmail from './VerifyEmail';
 import { passwordRules, PasswordChecklist } from './passwordRules';
+import PasswordInput from './PasswordInput';
 
 export default function Register({ login }) {
   const [error, setError] = useState('');
@@ -39,8 +40,8 @@ export default function Register({ login }) {
         <label>Your name<input name="name" required /></label>
         <label>Email<input name="email" type="email" required /></label>
           <label>Password
-          <input name="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)}
-          {...passwordRules} placeholder="Create a strong password" autoComplete="new-password" required />
+          <PasswordInput name="password" value={password} onChange={(e) => setPassword(e.target.value)}
+            {...passwordRules} placeholder="Create a strong password" autoComplete="new-password" required />
         </label>
         <PasswordChecklist password={password} />
         {error && <p className="error" role="alert">{error}</p>}

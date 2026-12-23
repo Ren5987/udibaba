@@ -58,6 +58,9 @@ function ProductView({ id, user, cart = [], add, favorites, toggle }) {
       ]
     : [{ label: `≥${p.moq} pieces`, price: p.bulkPrice }];
 
+  const link = window.location.origin + window.location.pathname;
+  const withLink = (text) => `${text}\n\nProduct: ${link}`;
+
   const sendInquiry = async () => {
     if (!user) return toast('Please sign in to message the seller', 'info');
     const text = await promptBox({
@@ -69,7 +72,7 @@ function ProductView({ id, user, cart = [], add, favorites, toggle }) {
     });
     if (!text) return;
     try {
-      await api('/inquiries', 'POST', { type: 'message', productId: p._id, text });
+      await api('/inquiries', 'POST', { type: 'message', productId: p._id, text: withLink(text) });
       toast('Inquiry sent. You will see the reply under Messages.');
     } catch (e) { toast(e.message, 'error'); }
   };
@@ -79,15 +82,22 @@ function ProductView({ id, user, cart = [], add, favorites, toggle }) {
     try {
       const chats = await api('/inquiries?type=message');
       const found = chats.find((c) => c.seller?._id === seller._id && c.buyer?._id === user.id);
-      if (found) return nav(chatUrl(found._id)); // already talking to this seller: open that chat
+      // this product's link is already in the chat: just open it
+      if (found && [found.text, ...found.replies.map((r) => r.text)].some((t) => t.includes(link))) {
+        return nav(chatUrl(found._id));
+      }
       const text = await promptBox({
         title: `Chat with ${seller.name}`,
-        message: 'Send your first message to start the chat.',
+        message: `Send a message about "${p.title}".`,
         placeholder: 'Type your message…',
-        confirmText: 'Start chat',
+        confirmText: found ? 'Send' : 'Start chat',
       });
-      if (!text) return;
-      const created = await api('/inquiries', 'POST', { type: 'message', productId: p._id, text });
+      if (!text) return found && nav(chatUrl(found._id));
+      if (found) {
+        await api(`/inquiries/${found._id}/reply`, 'POST', { text: withLink(text) });
+        return nav(chatUrl(found._id));
+      }
+      const created = await api('/inquiries', 'POST', { type: 'message', productId: p._id, text: withLink(text) });
       nav(chatUrl(created._id));
     } catch (e) { toast(e.message, 'error'); }
   };
